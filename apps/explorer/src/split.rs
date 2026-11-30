@@ -634,6 +634,7 @@ fn list_ui(app: &mut App, s: &mut Split, ui: &mut Ui, out: &mut Out) {
         .column(Column::remainder().at_least(90.0).clip(true))
         .column(Column::initial(120.0).at_least(60.0).clip(true))
         .column(Column::initial(70.0).at_least(40.0).clip(true))
+        .auto_shrink([false, false])
         .min_scrolled_height(0.0)
         .max_scroll_height((list_rect.height() - 24.0).max(40.0));
     table = table.id_salt("split-table");

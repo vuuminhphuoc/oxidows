@@ -1699,7 +1699,10 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
             .column(Column::remainder().at_least(120.0).clip(true))
             .column(Column::initial(135.0).at_least(80.0).clip(true))
             .column(Column::initial(160.0).at_least(60.0).clip(true))
-            .column(Column::initial(95.0).at_least(60.0));
+            .column(Column::initial(95.0).at_least(60.0))
+            // Fill the whole pane: the blank area right of the last column (and below the rows) still
+            // scrolls with the wheel, takes clicks and shows the scroll bar at the pane's edge, as in Explorer.
+            .auto_shrink([false, false]);
         if col_created {
             table = table.column(Column::initial(135.0).at_least(80.0).clip(true));
         }
