@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub mod fps;
+pub mod timeline;
 pub use fps::{Fps, FpsApi, FpsApp, FpsStatus, FpsTracker, RawFps};
 
 /// Points kept for every Performance graph (one per sample: 60 s at the default 1 s interval).
