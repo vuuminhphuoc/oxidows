@@ -10,6 +10,7 @@ mod icons;
 mod keys;
 mod performance;
 mod processes;
+mod recorder;
 mod services;
 mod settings;
 mod startup;
@@ -181,6 +182,7 @@ pub enum ConfirmAction {
     EndTree { pid: u32, name: String },
     CriticalEndTask { pid: u32, name: String },
     EfficiencyMode { pid: u32, name: String },
+    DeleteTimeline,
 }
 
 /// Shared by every tab and by background actions: the status line, an open dialog, and a
@@ -291,6 +293,7 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
             loop {
                 let ms = INTERVAL_MS.load(Ordering::Relaxed);
                 if ms == 0 && !first {
+                    recorder::paused();
                     thread::sleep(Duration::from_millis(200));
                     continue;
                 }
@@ -359,6 +362,10 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
                     }
                 }
                 if let Ok(s) = &msg {
+                    // The first sample has no rates yet.
+                    if !first {
+                        recorder::sample(s);
+                    }
                     let sys = &s.system;
                     let mem = if sys.mem_total == 0 { 0.0 } else { sys.mem_used as f64 * 100.0 / sys.mem_total as f64 };
                     taskmgr_sys::tray::update(
@@ -407,6 +414,7 @@ impl App {
         }
         let interval = std::env::var("OXI_TASKMGR_INTERVAL_MS").ok().and_then(|v| v.parse().ok());
         INTERVAL_MS.store(interval.unwrap_or(settings.interval_ms), Ordering::Relaxed);
+        recorder::configure(settings.timeline, settings.timeline_days);
         let tab = Tab::initial(&settings.default_tab);
         WANT_SERVICES.store(tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(tab == Tab::Users, Ordering::Relaxed);
@@ -593,6 +601,7 @@ impl App {
                             ConfirmAction::EndTree { .. } => "End process tree",
                             ConfirmAction::CriticalEndTask { .. } => "Shut down",
                             ConfirmAction::EfficiencyMode { .. } => "Turn on Efficiency mode",
+                            ConfirmAction::DeleteTimeline => "Delete",
                         };
                         let cancel_label = match action {
                             ConfirmAction::SignOff { .. } | ConfirmAction::Disconnect { .. } => "No",
@@ -625,6 +634,10 @@ impl App {
                                         Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
                                     }
                                 }
+                                ConfirmAction::DeleteTimeline => match recorder::delete_history() {
+                                    Ok(()) => "Timeline history deleted".to_string(),
+                                    Err(e) => format!("Could not delete the timeline history: {e}"),
+                                },
                             };
                             if !msg.is_empty() {
                                 self.status.set(msg);
@@ -839,7 +852,10 @@ impl App {
                 );
                 if r.clicked() {
                     match taskmgr_sys::restart_elevated() {
-                        Ok(()) => std::process::exit(0),
+                        Ok(()) => {
+                            recorder::finish();
+                            std::process::exit(0)
+                        }
                         Err(e) => self.status.set(e.to_string()),
                     }
                     ui.close();
@@ -904,6 +920,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        recorder::finish();
         taskmgr_sys::shutdown();
     }
 
@@ -1063,6 +1080,9 @@ impl eframe::App for App {
                             s.apply_on_top(ui.ctx());
                         }
                         INTERVAL_MS.store(s.interval_ms, Ordering::Relaxed);
+                        if (s.timeline, s.timeline_days) != (before.timeline, before.timeline_days) {
+                            recorder::configure(s.timeline, s.timeline_days);
+                        }
                         self.processes.set_group(s.group_by_type);
                         self.processes.percent = s.values_pct;
                         // "Reset" also clears the Performance graph choices.

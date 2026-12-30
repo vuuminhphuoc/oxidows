@@ -36,6 +36,30 @@ pub use services::{list_services, service_control};
 pub use sessions::{disconnect_session, list_sessions, logoff_session};
 pub use single::claim as single_instance;
 
+/// Minutes to add to UTC for local time at that UTC minute, daylight saving included.
+pub fn local_offset_minutes(minute: u32) -> i64 {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    };
+    const PER_MINUTE: u64 = 600_000_000;
+    const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
+    let utc = u64::from(minute) * PER_MINUTE + UNIX_EPOCH_FILETIME;
+    let ft = FILETIME { dwLowDateTime: utc as u32, dwHighDateTime: (utc >> 32) as u32 };
+    // SAFETY: plain structs, valid for reads and writes; a null time zone means the current one.
+    let local = unsafe {
+        let (mut st, mut lt, mut out): (SYSTEMTIME, SYSTEMTIME, FILETIME) = (zeroed(), zeroed(), zeroed());
+        if FileTimeToSystemTime(&ft, &mut st) == 0
+            || SystemTimeToTzSpecificLocalTime(null(), &st, &mut lt) == 0
+            || SystemTimeToFileTime(&lt, &mut out) == 0
+        {
+            return 0;
+        }
+        (u64::from(out.dwHighDateTime) << 32) | u64::from(out.dwLowDateTime)
+    };
+    (local as i64 - utc as i64) / PER_MINUTE as i64
+}
+
 /// Firmware ("BIOS") time of the last boot in milliseconds, as Startup apps shows it.
 pub fn last_bios_ms() -> Option<u32> {
     hw::reg_dword(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "FwPOSTTime").filter(|v| *v > 0)

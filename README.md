@@ -19,7 +19,8 @@ read from `%WINDIR%\Fonts` at run time and never bundled; the app icons are our 
 2. Double-click it. The exe is not code-signed yet, so on first run SmartScreen may show
    "Windows protected your PC": click **More info**, then **Run anyway**.
 3. Settings are kept in `%APPDATA%\oxidows` (`taskmgr.ini`, `explorer.ini`). Delete the exe and
-   that folder to remove everything.
+   that folder to remove everything. If you turned on Task Manager's timeline (Settings > Timeline),
+   its history is in `%LOCALAPPDATA%\oxidows\timeline`; **Delete history** in Settings empties it.
 
 Task Manager shows and ends elevated processes, the Network column and App history only when run
 as administrator (its *Run as administrator* button relaunches it through UAC).
