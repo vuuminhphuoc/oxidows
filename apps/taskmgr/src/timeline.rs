@@ -253,7 +253,8 @@ impl State {
         if now != self.now {
             (self.now, self.offset) = (now, local_offset(now));
         }
-        let loader = self.loader.get_or_insert_with(|| Loader::start(ctx.clone()));
+        // Out of `self` while its methods are used below.
+        let loader = self.loader.take().unwrap_or_else(|| Loader::start(ctx.clone()));
         let written = recorder::last_minute();
         if self.seen != Some(written) {
             self.seen = Some(written);
@@ -297,6 +298,16 @@ impl State {
         if self.loaded && self.asked.as_ref() != Some(&q) {
             self.asked = Some(q.clone());
             let _ = loader.tx.send(Job::Apps(q));
+        }
+        self.loader = Some(loader);
+    }
+
+    /// Another page is showing: lets go of the history and the worker. Coming back reads it again.
+    pub fn leave(&mut self) {
+        if self.loader.take().is_some() {
+            self.rows = Vec::new();
+            self.answer = Answer::default();
+            (self.loaded, self.seen, self.asked, self.busy_for) = (false, None, None, None);
         }
     }
 

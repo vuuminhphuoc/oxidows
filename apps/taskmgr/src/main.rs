@@ -1058,6 +1058,9 @@ impl eframe::App for App {
         self.dialogs(ui.ctx());
         WANT_SERVICES.store(self.tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(self.tab == Tab::Users, Ordering::Relaxed);
+        if self.tab != Tab::Timeline {
+            self.timeline.leave();
+        }
 
         let content = ui_common::content_frame(ui.style());
         let sorts = self.sorts();
