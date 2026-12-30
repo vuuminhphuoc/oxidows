@@ -99,6 +99,7 @@ pub struct Settings {
     pub sort_users: String,
     pub sort_details: String,
     pub sort_services: String,
+    pub sort_timeline: String,
     /// Performance > CPU: one graph per logical processor, and kernel times drawn over the graphs.
     /// Task Manager remembers both checkboxes.
     pub cpu_logical: bool,
@@ -138,6 +139,7 @@ impl Default for Settings {
             sort_users: String::new(),
             sort_details: String::new(),
             sort_services: String::new(),
+            sort_timeline: String::new(),
             cpu_logical: false,
             cpu_kernel: false,
             timeline: false,
@@ -188,6 +190,7 @@ impl Settings {
                 "sort_users" => s.sort_users = v.to_string(),
                 "sort_details" => s.sort_details = v.to_string(),
                 "sort_services" => s.sort_services = v.to_string(),
+                "sort_timeline" => s.sort_timeline = v.to_string(),
                 "theme" => s.theme = Theme::parse(v),
                 "transparency" => s.transparency = v == "true",
                 "cpu_logical" => s.cpu_logical = v == "true",
@@ -234,6 +237,7 @@ impl Settings {
             ("sort_users", &self.sort_users),
             ("sort_details", &self.sort_details),
             ("sort_services", &self.sort_services),
+            ("sort_timeline", &self.sort_timeline),
             ("run_as_admin", &self.run_as_admin.key().to_string()),
         ] {
             if !v.is_empty() {
@@ -535,6 +539,7 @@ mod tests {
             sort_users: "cpu:desc".into(),
             sort_details: "pid:asc".into(),
             sort_services: "status:desc".into(),
+            sort_timeline: "disk:desc".into(),
             cpu_logical: true,
             cpu_kernel: true,
             timeline: true,

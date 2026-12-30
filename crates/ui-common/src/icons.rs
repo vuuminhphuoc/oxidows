@@ -88,6 +88,7 @@ icons! {
     Play = '\u{E768}', "▶";
     Pause = '\u{E769}', "⏸";
     Stop = '\u{E71A}', "■";
+    Record = '\u{E7C8}', "⏺";
     // Places and files.
     Home = '\u{E80F}', "🏠";
     Gallery = '\u{E8B9}', "🖼";
@@ -112,6 +113,7 @@ icons! {
     Processes = '\u{F0E2}', "▦";
     Performance = '\u{E9D9}', "📈";
     AppHistory = '\u{E81C}', "🕓";
+    Timeline = '\u{E9D2}', "📉";
     Startup = '\u{EC4A}', "🚀";
     Users = '\u{E716}', "👥";
     Details = '\u{E8FD}', "☰";

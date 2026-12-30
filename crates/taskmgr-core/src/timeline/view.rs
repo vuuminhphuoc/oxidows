@@ -20,6 +20,36 @@ pub fn slice(rows: &[SysMinute], from: u32, to: u32) -> &[SysMinute] {
     rows.get(a..b).unwrap_or_default()
 }
 
+/// The machine over a range as one row: averages weighted by the seconds recorded, highest peaks.
+/// `None` when nothing was recorded.
+pub fn total(rows: &[SysMinute], from: u32, to: u32) -> Option<SysMinute> {
+    let rows = slice(rows, from, to);
+    let mut out = *rows.last()?;
+    let weight: f64 = rows.iter().map(|m| f64::from(m.secs.max(1))).sum();
+    let avg = |f: fn(&SysMinute) -> f32| {
+        (rows.iter().map(|m| f64::from(f(m)) * f64::from(m.secs.max(1))).sum::<f64>() / weight) as f32
+    };
+    let level = |f: fn(&SysMinute) -> f32, peak: fn(&SysMinute) -> f32| {
+        Level::new(avg(f), rows.iter().map(peak).fold(0.0, f32::max))
+    };
+    out.cpu = level(|m| m.cpu.avg, |m| m.cpu.peak);
+    out.mem_mb = level(|m| m.mem_mb.avg, |m| m.mem_mb.peak);
+    out.disk = level(|m| m.disk.avg, |m| m.disk.peak);
+    out.net = level(|m| m.net.avg, |m| m.net.peak);
+    out.gpu = level(|m| m.gpu.avg, |m| m.gpu.peak);
+    out.disk_read = avg(|m| m.disk_read);
+    out.disk_write = avg(|m| m.disk_write);
+    out.net_down = avg(|m| m.net_down);
+    out.vram_mb = avg(|m| m.vram_mb);
+    Some(out)
+}
+
+/// The minute a click on a chart means: of the minutes under the pointer (`from..=to`), the one
+/// where `metric` was highest, so a click on a peak lands on it. `None` in a gap.
+pub fn highest(rows: &[SysMinute], from: u32, to: u32, metric: Metric) -> Option<u32> {
+    slice(rows, from, to).iter().max_by(|a, b| metric.of(a).avg.total_cmp(&metric.of(b).avg)).map(|m| m.minute)
+}
+
 /// `n` equal steps from `from` to `to`, each with the average and the peak of its minutes. `None`
 /// where nothing was recorded, so a gap is never drawn as zero.
 pub fn buckets(rows: &[SysMinute], from: u32, to: u32, n: usize, metric: Metric) -> Vec<Option<Level>> {
@@ -406,6 +436,17 @@ mod tests {
         // More points than minutes: the ones between are empty, none is lost.
         assert_eq!(buckets(&rows[..3], 0, 2, 10, Metric::Cpu).iter().flatten().count(), 3);
         assert_eq!(buckets(&[], 0, 0, 0, Metric::Cpu), [None]);
+    }
+
+    #[test]
+    fn totals_and_clicks() {
+        let mut rows = vec![at(1, 10.0), SysMinute { secs: 30, ..at(2, 40.0) }, at(9, 90.0)];
+        rows[1].cpu.peak = 77.0;
+        let t = total(&rows, 0, 5).unwrap();
+        assert_eq!((t.cpu.avg, t.cpu.peak, t.mem_mb.avg), (20.0, 77.0, 50.0));
+        assert_eq!(total(&rows, 3, 8), None);
+        assert_eq!(highest(&rows, 0, 5, Metric::Cpu), Some(2));
+        assert_eq!(highest(&rows, 3, 8, Metric::Cpu), None);
     }
 
     #[test]

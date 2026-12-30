@@ -14,6 +14,7 @@ mod recorder;
 mod services;
 mod settings;
 mod startup;
+mod timeline;
 mod users;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,6 +34,7 @@ type Sorts = (
     SortBy<users::Col>,
     SortBy<details::Col>,
     SortBy<services::Col>,
+    SortBy<timeline::Col>,
 );
 
 /// Shared with the sampler thread. 0 = paused.
@@ -55,6 +57,7 @@ enum Tab {
     Processes,
     Performance,
     AppHistory,
+    Timeline,
     Startup,
     Users,
     Details,
@@ -63,10 +66,11 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 8] = [
+    const ALL: [Tab; 9] = [
         Tab::Processes,
         Tab::Performance,
         Tab::AppHistory,
+        Tab::Timeline,
         Tab::Startup,
         Tab::Users,
         Tab::Details,
@@ -79,6 +83,7 @@ impl Tab {
             Tab::Processes => "Processes",
             Tab::Performance => "Performance",
             Tab::AppHistory => "App history",
+            Tab::Timeline => "Timeline",
             Tab::Startup => "Startup apps",
             Tab::Users => "Users",
             Tab::Details => "Details",
@@ -93,6 +98,7 @@ impl Tab {
             Tab::Processes => Icon::Processes,
             Tab::Performance => Icon::Performance,
             Tab::AppHistory => Icon::AppHistory,
+            Tab::Timeline => Icon::Timeline,
             Tab::Startup => Icon::Startup,
             Tab::Users => Icon::Users,
             Tab::Details => Icon::Details,
@@ -249,6 +255,7 @@ struct App {
     processes: processes::State,
     performance: performance::State,
     history: history::State,
+    timeline: timeline::State,
     details: details::State,
     services: services::State,
     startup: startup::State,
@@ -445,6 +452,11 @@ impl App {
                 SortBy::parse(&settings.sort_history, history::Col::from_key),
                 settings.history_all_processes,
             ),
+            timeline: timeline::State::new(
+                status.clone(),
+                icons.clone(),
+                SortBy::parse(&settings.sort_timeline, timeline::Col::from_key),
+            ),
             details: details::State::new(
                 status.clone(),
                 icons.clone(),
@@ -498,6 +510,7 @@ impl App {
             self.users.sort,
             self.details.sort,
             self.services.sort,
+            self.timeline.sort,
         )
     }
 
@@ -799,6 +812,11 @@ impl App {
                             Tab::Processes => self.processes.commands(ui, &snap),
                             Tab::Performance => {}
                             Tab::AppHistory => self.history.commands(ui),
+                            Tab::Timeline => {
+                                if let Some(a) = self.timeline.commands(ui) {
+                                    self.timeline_action(a);
+                                }
+                            }
                             Tab::Startup => self.startup.commands(ui, &snap),
                             Tab::Users => self.users.commands(ui, &snap),
                             Tab::Details => self.details.commands(ui, &snap),
@@ -819,6 +837,19 @@ impl App {
         });
     }
 
+    fn timeline_action(&mut self, a: timeline::Action) {
+        match a {
+            timeline::Action::StartRecording => self.settings.timeline = true,
+        }
+        self.apply_timeline();
+    }
+
+    /// Applies and saves Settings > Timeline.
+    fn apply_timeline(&mut self) {
+        recorder::configure(self.settings.timeline, self.settings.timeline_days);
+        self.save_settings();
+    }
+
     fn see_more_menu(&mut self, ui: &mut egui::Ui) {
         ui_common::tool_menu(ui, ui_common::Icon::More, "See more", |ui| {
             if self.tab == Tab::Startup {
@@ -830,6 +861,20 @@ impl App {
             } else if self.tab == Tab::AppHistory {
                 if ui_common::menu_item(ui, ui_common::Icon::Refresh, "Refresh", None).clicked() {
                     self.history.start();
+                    ui.close();
+                }
+                ui.separator();
+            }
+            if self.tab == Tab::Timeline {
+                if self.settings.timeline
+                    && ui_common::menu_item(ui, ui_common::Icon::Stop, "Stop recording", None).clicked()
+                {
+                    self.settings.timeline = false;
+                    self.apply_timeline();
+                    ui.close();
+                }
+                if ui_common::menu_item(ui, ui_common::Icon::Settings, "Timeline settings", None).clicked() {
+                    self.tab = Tab::Settings;
                     ui.close();
                 }
                 ui.separator();
@@ -1041,6 +1086,12 @@ impl eframe::App for App {
                     self.save_settings();
                 }
             }
+            Tab::Timeline => {
+                self.timeline.filter = self.search.clone();
+                if let Some(a) = self.timeline.show(ui) {
+                    self.timeline_action(a);
+                }
+            }
             Tab::Startup => {
                 self.startup.filter = self.search.clone();
                 if self.startup.show(ui, &snap) {
@@ -1115,6 +1166,7 @@ impl eframe::App for App {
             s.sort_users = self.users.sort.to_text(users::Col::key);
             s.sort_details = self.details.sort.to_text(details::Col::key);
             s.sort_services = self.services.sort.to_text(services::Col::key);
+            s.sort_timeline = self.timeline.sort.to_text(timeline::Col::key);
             self.save_settings();
         }
     }
@@ -1226,6 +1278,13 @@ fn take_handed_args() {
     let _ = HANDED_ARGS.set(text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect());
 }
 
+/// OXI_TASKMGR_SIZE=620x720: the window's size at the start, for screenshots.
+fn window_size() -> Option<[f32; 2]> {
+    let v = std::env::var("OXI_TASKMGR_SIZE").ok()?;
+    let (w, h) = v.split_once('x')?;
+    Some([w.parse().ok()?, h.parse().ok()?])
+}
+
 fn run(renderer: ui_common::Renderer) -> eframe::Result {
     let settings = settings::Settings::load();
     let transparent = settings.transparency && ui_common::mica::is_supported();
@@ -1234,7 +1293,7 @@ fn run(renderer: ui_common::Renderer) -> eframe::Result {
         .with_icon(Arc::new(
             eframe::icon_data::from_png_bytes(ui_common::app_icon::TASKMGR_PNG).expect("embedded icon is a PNG"),
         ))
-        .with_inner_size([1000.0, 660.0])
+        .with_inner_size(window_size().unwrap_or([1000.0, 660.0]))
         .with_min_inner_size([560.0, 360.0]);
     if transparent {
         viewport = viewport.with_transparent(true);
