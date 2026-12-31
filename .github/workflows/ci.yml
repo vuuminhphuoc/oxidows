@@ -58,6 +58,16 @@ jobs:
           ./scripts/hidden.ps1 -Exe target/release/oxi-taskmgr.exe -Name taskmgr -Taskmgr
           ./scripts/hidden.ps1 -Exe target/release/oxi-explorer.exe -Name explorer
         timeout-minutes: 10
+      # Temporary, for the numbers in this pull request: the same with the released version.
+      - name: Out of sight, v0.12.4
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.12.4 --repo $env:GITHUB_REPOSITORY --pattern oxi-taskmgr.exe --dir old
+          ./scripts/hidden.ps1 -Exe old/oxi-taskmgr.exe -Name taskmgr-old -OutDir hidden-old -Taskmgr -ReportOnly
+        timeout-minutes: 10
       # Real mouse input on the runner's desktop: oxi-explorer drags files out to another program
       # and takes a drop from one (see scripts/dnd-test.ps1).
       - name: Drag and drop test

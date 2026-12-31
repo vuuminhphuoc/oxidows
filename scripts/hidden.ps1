@@ -3,7 +3,7 @@
   What an oxidows app costs while nobody can see it: CPU use with the window in view, fully covered
   by another window and minimized, and the memory it gains while minimized.
   With -Taskmgr, also checks what must go on meanwhile: the timeline recording, "Hide when
-  minimized", and a fresh picture once the window is back.
+  minimized" with the memory use in the tray, and a fresh picture once the window is back.
 
 .EXAMPLE
   ./scripts/hidden.ps1 -Exe target/release/oxi-taskmgr.exe -Name taskmgr -Taskmgr
@@ -25,6 +25,22 @@ Add-Type -Namespace Hidden -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+delegate bool EnumProc(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+// The app's own window: the visible one with a title (winit also keeps a small untitled one, which
+// Process.MainWindowHandle may give).
+public static IntPtr Titled(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+        uint p; GetWindowThreadProcessId(h, out p);
+        if (p != pid || !IsWindowVisible(h) || GetWindowTextLength(h) == 0) return true;
+        found = h; return false;
+    }, IntPtr.Zero);
+    return found;
+}
 '@
 [Hidden.Win]::SetProcessDPIAware() | Out-Null
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -39,19 +55,19 @@ function Wait-Ms([int] $ms) {
     while ($sw.ElapsedMilliseconds -lt $ms) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
 }
 # CPU time as a share of one core, and the private memory gained, over $Seconds.
-function Measure-Phase([string] $what) {
+function Measure-Phase([string] $what, [int] $time = $Seconds) {
     Wait-Ms 2000
     $script:p.Refresh(); $c0 = $script:p.TotalProcessorTime; $m0 = $script:p.PrivateMemorySize64
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Wait-Ms ($Seconds * 1000)
+    Wait-Ms ($time * 1000)
     $script:p.Refresh()
     if ($script:p.HasExited) { throw "$Name exited while $what" }
     $o = [pscustomobject]@{
-        phase     = $what
+        phase     = "$what, $time s"
         core_pct  = [math]::Round(($script:p.TotalProcessorTime - $c0).TotalMilliseconds / $sw.ElapsedMilliseconds * 100, 2)
         gained_kb = [math]::Round(($script:p.PrivateMemorySize64 - $m0) / 1KB)
     }
-    Write-Host ("  {0,-22} {1,6} % of a core, {2,7} KB gained" -f $o.phase, $o.core_pct, $o.gained_kb)
+    Write-Host ("  {0,-24} {1,6} % of a core, {2,7} KB gained" -f $o.phase, $o.core_pct, $o.gained_kb)
     $o
 }
 function Start-App {
@@ -60,11 +76,11 @@ function Start-App {
     while ($true) {
         $script:p.Refresh()
         if ($script:p.HasExited) { throw "$Name exited during startup" }
-        if ($script:p.MainWindowHandle -ne [IntPtr]::Zero) { break }
+        $script:h = [Hidden.Win]::Titled($script:p.Id)
+        if ($script:h -ne [IntPtr]::Zero) { break }
         if ($sw.Elapsed.TotalSeconds -gt 30) { throw "$Name showed no window" }
         Start-Sleep -Milliseconds 50
     }
-    $script:h = $script:p.MainWindowHandle
     # SWP_NOSIZE | SWP_NOZORDER: into the corner of the runner's small screen.
     [Hidden.Win]::SetWindowPos($script:h, [IntPtr]::Zero, 0, 0, 0, 0, 5) | Out-Null
     [Hidden.Win]::SetForegroundWindow($script:h) | Out-Null
@@ -74,7 +90,8 @@ function Start-App {
 
 $timeline = Join-Path $OutDir "timeline"
 $saved = @{ OXI_TASKMGR_TIMING = $env:OXI_TASKMGR_TIMING; OXI_TASKMGR_TIMELINE = $env:OXI_TASKMGR_TIMELINE
-    OXI_TASKMGR_TIMELINE_DIR = $env:OXI_TASKMGR_TIMELINE_DIR; OXI_TASKMGR_TAB = $env:OXI_TASKMGR_TAB }
+    OXI_TASKMGR_TIMELINE_DIR = $env:OXI_TASKMGR_TIMELINE_DIR; OXI_TASKMGR_TAB = $env:OXI_TASKMGR_TAB
+    OXI_TASKMGR_INTERVAL_MS = $env:OXI_TASKMGR_INTERVAL_MS }
 $cover = $null
 try {
     if ($Taskmgr) {
@@ -93,7 +110,15 @@ try {
     $rows += Measure-Phase "covered"
     if ($Taskmgr) {
         # Recording goes on: a row is written every minute.
-        $size = { (Get-ChildItem $timeline -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+        # From the open file: a folder listing shows the old size until the writer closes it.
+        $size = {
+            $sum = 0
+            foreach ($f in Get-ChildItem $timeline -Recurse -File -ErrorAction SilentlyContinue) {
+                $s = [IO.File]::Open($f.FullName, "Open", "Read", "ReadWrite, Delete")
+                $sum += $s.Length; $s.Dispose()
+            }
+            $sum
+        }
         $before = & $size
         Wait-Ms 62000
         $after = & $size
@@ -110,6 +135,7 @@ try {
     }
 
     [Hidden.Win]::ShowWindow($h, 6) | Out-Null # SW_MINIMIZE
+    if (-not [Hidden.Win]::IsIconic($h)) { throw "$Name did not minimize" }
     $rows += Measure-Phase "minimized"
     [Hidden.Win]::ShowWindow($h, 9) | Out-Null # SW_RESTORE
     Wait-Ms 1000
@@ -121,6 +147,8 @@ try {
         $old = if (Test-Path $ini) { Get-Content $ini -Raw } else { $null }
         New-Item -ItemType Directory -Force -Path (Split-Path $ini) | Out-Null
         Set-Content $ini "hide_when_minimized=true"
+        # Four samples a second, so that keeping them would show.
+        $env:OXI_TASKMGR_INTERVAL_MS = "250"
         try {
             Start-App
             [Hidden.Win]::ShowWindow($h, 6) | Out-Null
@@ -128,7 +156,9 @@ try {
             $gone = -not [Hidden.Win]::IsWindowVisible($h)
             Write-Host "  hide when minimized: $(if ($gone) { 'hidden' } else { 'still in the taskbar' })"
             if (-not $gone) { $problems += "'Hide when minimized' did not hide the window" }
-            $rows += Measure-Phase "in the tray"
+            $tray = Measure-Phase "in the tray, fast" 60
+            $rows += $tray
+            if ($tray.gained_kb -gt 10240) { $problems += "memory grew by $($tray.gained_kb) KB in the tray" }
             Stop-Process -Id $p.Id -Force
         } finally {
             if ($null -eq $old) { Remove-Item $ini -ErrorAction SilentlyContinue } else { Set-Content $ini $old -NoNewline }
@@ -140,7 +170,7 @@ try {
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
 }
 
-$md = "### Out of sight: $Name`n`n| Window | CPU (one core) | Memory gained in $Seconds s |`n| --- | --- | --- |`n"
+$md = "### Out of sight: $Name`n`n| Window | CPU (one core) | Memory gained |`n| --- | --- | --- |`n"
 $md += ($rows | ForEach-Object { "| $($_.phase) | $($_.core_pct) % | $($_.gained_kb) KB |" }) -join "`n"
 if ($env:GITHUB_STEP_SUMMARY) { "$md`n" | Add-Content $env:GITHUB_STEP_SUMMARY }
 Write-Host $md
