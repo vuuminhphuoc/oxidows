@@ -246,16 +246,15 @@ pub fn drag_out(hwnd: isize, items: &[PathBuf]) -> io::Result<crate::DropResult>
     // Already done by winit for its drop target; a second call on the same thread is harmless.
     let _ = unsafe { OleInitialize(None) };
     let data = data_object(hwnd, items)?;
+    // Out of an archive things are only copied, so that a drag never changes the archive.
+    let allowed = if items.iter().any(|p| explorer_core::archive_of(p).is_some()) {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+    };
     // No drop source of our own: the shell supplies the standard one (drag image, cursors,
     // Esc to cancel, right-button drag menu).
-    let effect = unsafe {
-        SHDoDragDrop(
-            Some(hwnd),
-            &data,
-            None::<&windows::Win32::System::Ole::IDropSource>,
-            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-        )
-    };
+    let effect = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&windows::Win32::System::Ole::IDropSource>, allowed) };
     match effect {
         Ok(e) if e.contains(DROPEFFECT_MOVE) => Ok(crate::DropResult::Moved),
         Ok(e) if e.contains(DROPEFFECT_COPY) => Ok(crate::DropResult::Copied),

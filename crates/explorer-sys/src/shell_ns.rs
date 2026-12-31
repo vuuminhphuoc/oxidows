@@ -200,11 +200,47 @@ pub fn display_name(path: &Path) -> Option<String> {
     name(&item(path).ok()?, SIGDN_NORMALDISPLAY)
 }
 
-fn entry_of(child: &IShellItem) -> Option<Entry> {
+/// Whether the shell can show the file `path` like a folder (a zip file, and other archives where
+/// this Windows knows them).
+pub fn browses(path: &Path) -> bool {
+    item(path).is_ok_and(|i| unsafe { i.GetAttributes(SFGAO_FOLDER) }.is_ok_and(|a| a.contains(SFGAO_FOLDER)))
+}
+
+/// Whether double-clicking a file with extension `ext` ("zip") shows it in Windows' own Explorer,
+/// rather than in an app such as 7-Zip that the user chose for it.
+pub fn opens_in_explorer(ext: &str) -> bool {
+    use windows::Win32::UI::Shell::{
+        ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW,
+    };
+    let (dot_ext, verb) = (wide(&format!(".{ext}")), wide("open"));
+    let ask = |what: ASSOCSTR| {
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        // SAFETY: NUL-terminated names; the buffer's length is passed.
+        let r = unsafe {
+            AssocQueryStringW(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                what,
+                PCWSTR(dot_ext.as_ptr()),
+                PCWSTR(verb.as_ptr()),
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &mut len,
+            )
+        };
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        if r.is_ok() { String::from_utf16_lossy(&buf[..end]).to_lowercase() } else { String::new() }
+    };
+    ask(ASSOCSTR_EXECUTABLE).ends_with(r"\explorer.exe")
+        || matches!(ask(ASSOCSTR_PROGID).as_str(), "compressedfolder" | "archivefolder")
+}
+
+/// `in_archive`: the item is in a zip file, so whatever path it has is not one on disk.
+fn entry_of(child: &IShellItem, in_archive: bool) -> Option<Entry> {
     let mask = SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM | SFGAO_HIDDEN;
     let a = unsafe { child.GetAttributes(mask) }.unwrap_or_default();
     let display = name(child, SIGDN_NORMALDISPLAY)?;
-    let fs = a.contains(SFGAO_FILESYSTEM).then(|| name(child, SIGDN_FILESYSPATH)).flatten();
+    let on_disk = a.contains(SFGAO_FILESYSTEM) && !in_archive;
+    let fs = on_disk.then(|| name(child, SIGDN_FILESYSPATH)).flatten();
     let full = match fs {
         Some(p) => PathBuf::from(p),
         None => shell_path(&name(child, SIGDN_DESKTOPABSOLUTEPARSING)?),
@@ -296,6 +332,7 @@ pub fn free_space(path: &Path) -> Option<u64> {
 /// The children of the shell folder `path` (an app path or a parsing name), in batches.
 pub fn list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Entry>)) -> io::Result<()> {
     let folder = item(path)?;
+    let in_archive = explorer_core::archive_of(path).is_some_and(|a| a.is_file());
     let items: IEnumShellItems = unsafe { folder.BindToHandler(None, &BHID_EnumItems) }.map_err(to_io)?;
     let mut buf: [Option<IShellItem>; 64] = std::array::from_fn(|_| None);
     while !cancel.load(Ordering::Relaxed) {
@@ -309,7 +346,7 @@ pub fn list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Entry>)) 
             .take(n as usize)
             .filter_map(Option::take)
             .filter_map(|c| {
-                let e = entry_of(&c)?;
+                let e = entry_of(&c, in_archive)?;
                 // Folders are entered next: keep their ID lists (see `FOLDER_IDS`).
                 if e.is_dir
                     && e.name.starts_with(explorer_core::SHELL)
@@ -395,6 +432,14 @@ pub fn paste(hwnd: isize, dest: &Path) -> io::Result<bool> {
     file_operation(hwnd, |op| unsafe {
         if cut { op.MoveItems(&items, &target) } else { op.CopyItems(&items, &target) }
     })
+}
+
+/// Copies shell items (files in an archive, on a phone) into the folder `dest`, with Windows' own
+/// progress and conflict dialogs. Blocks; call from a worker thread. `Ok(false)`: cancelled.
+pub fn copy(hwnd: isize, items: &[PathBuf], dest: &Path) -> io::Result<bool> {
+    crate::windows::com_init();
+    let (arr, target) = (item_array(items)?, item(dest)?);
+    file_operation(hwnd, |op| unsafe { op.CopyItems(&arr, &target) })
 }
 
 /// Deletes shell items (a phone's files go for good, after the shell's own confirmation).

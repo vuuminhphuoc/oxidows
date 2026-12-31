@@ -81,7 +81,7 @@ pub fn pick_op(sources: &[PathBuf], target: &Path, mods: egui::Modifiers) -> Fil
     if target == Path::new(RECYCLE_BIN) {
         return FileOp::Recycle;
     }
-    if mods.ctrl {
+    if mods.ctrl || sources.iter().any(|p| explorer_core::archive_of(p).is_some()) {
         FileOp::Copy
     } else if mods.shift || sources.iter().all(|p| root(p) == root(target)) {
         FileOp::Move
@@ -143,6 +143,9 @@ impl App {
             }
             return;
         }
+        if self.archive_drop(&sources, &target) {
+            return;
+        }
         let op = pick_op(&sources, &target, mods);
         let dest = (op != FileOp::Recycle).then_some(target);
         self.run_op(op, sources, dest);
@@ -155,6 +158,9 @@ impl App {
             if !why.is_empty() {
                 self.status = Some(why.into());
             }
+            return;
+        }
+        if self.archive_drop(&sources, &target) {
             return;
         }
         match explorer_sys::shell_drop(self.hwnd, &sources, &target, keys) {
@@ -186,6 +192,26 @@ impl App {
         self.refresh();
     }
 
+    /// A drag out of an archive always copies, and nothing is dropped into one. `false`: no archive
+    /// is involved.
+    fn archive_drop(&mut self, sources: &[PathBuf], target: &Path) -> bool {
+        if target == Path::new(RECYCLE_BIN) || explorer_core::archive_of(target).is_some() {
+            let any = explorer_core::archive_of(target).is_some()
+                || sources.iter().any(|p| explorer_core::archive_of(p).is_some());
+            if any {
+                self.status = Some(crate::ARCHIVE_READ_ONLY.into());
+            }
+            return any;
+        }
+        if !sources.iter().any(|p| explorer_core::archive_of(p).is_some()) {
+            return false;
+        }
+        let (sources, target) = (sources.to_vec(), target.to_path_buf());
+        let desc = format!("Copied {} item(s)", sources.len());
+        self.run_shell_op(desc, move |hwnd| explorer_sys::shell_copy(hwnd, &sources, &target));
+        true
+    }
+
     /// End of frame: drop, leave the window, or draw what would happen.
     pub fn finish_drag(&mut self, ctx: &egui::Context) {
         let hovered = self.frame_hover.take();
@@ -203,7 +229,8 @@ impl App {
                 .take()
                 .or_else(|| self.tab_drop.take())
                 .or(over_split)
-                .or_else(|| over_list.then(|| self.cur.clone()));
+                .or_else(|| over_list.then(|| self.cur.clone()))
+                .filter(|t| explorer_core::archive_of(t).is_none());
             if let Some(host) = &self.drop_host {
                 host.set_target(target.as_deref());
             }

@@ -203,6 +203,9 @@ pub struct MapDrive {
     pub persistent: bool,
 }
 
+/// Said instead of changing something in an archive shown like a folder.
+const ARCHIVE_READ_ONLY: &str = "Archives can only be read here. Extract the files first to change them.";
+
 /// How many closed tabs Ctrl+Shift+T can bring back.
 const MAX_CLOSED_TABS: usize = 20;
 
@@ -1543,7 +1546,9 @@ impl App {
     fn name_in_parent(&self, parent: &Path) -> Option<String> {
         match classify(&self.cur) {
             Place::Server(s) => Some(s),
-            _ if self.cur.starts_with(explorer_core::SHELL) || classify(parent).names_are_paths() => {
+            _ if classify(parent).names_are_paths()
+                || (self.cur.starts_with(explorer_core::SHELL) && explorer_core::archive_of(&self.cur).is_none()) =>
+            {
                 Some(self.cur.to_string_lossy().into_owned())
             }
             _ => Path::new(self.cur.to_string_lossy().trim_end_matches('\\'))
@@ -1649,6 +1654,8 @@ impl App {
         let path = self.child(&e.name);
         if e.is_dir {
             self.navigate(path);
+        } else if let Some(folder) = self.archive_folder(&path) {
+            self.navigate(folder);
         } else if path.starts_with(explorer_core::SHELL) {
             if let Err(err) = explorer_sys::shell_open(self.hwnd, &path) {
                 self.status = Some(format!("Could not open {}: {err}", e.display()));
@@ -1658,10 +1665,33 @@ impl App {
         }
     }
 
+    /// The place that shows the archive file `path` like a folder; `None` when it opens like any
+    /// other file: not an archive, the setting is off, or another app (7-Zip…) opens these.
+    fn archive_folder(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_str()?;
+        let on = self.persist.settings.archives_as_folders && classify(path) != Place::RecycleBin;
+        // One archive inside another is a file to the shell: it opens that itself.
+        if !on || !explorer_core::is_archive_name(name) || path.starts_with(explorer_core::SHELL) {
+            return None;
+        }
+        let ext = name.rsplit('.').next()?;
+        (explorer_sys::opens_in_explorer(ext) && explorer_sys::shell_browses(path))
+            .then(|| explorer_core::shell_path(&path.to_string_lossy()))
+    }
+
+    /// In a zip file or another archive shown like a folder. Files can be opened and copied out;
+    /// nothing in it is changed from here.
+    pub fn in_archive(&self) -> bool {
+        explorer_core::archive_of(&self.cur).is_some()
+    }
+
     /// What the address box holds when editing starts: the path, or for a phone's folders
     /// the names the breadcrumbs show ("This PC\Galaxy S24\Internal storage\DCIM"), as
     /// Explorer does. `submit_address` reads both forms back.
     pub fn address_text(&self) -> String {
+        if self.in_archive() {
+            return explorer_core::shell_parsing(&self.cur).into_owned();
+        }
         if matches!(classify(&self.cur), Place::Shell(_)) {
             let crumbs = self.crumbs(&self.cur);
             // Only when every level has a name (raw IDs contain backslashes themselves).
@@ -1791,8 +1821,14 @@ impl App {
         if matches!(classify(&p), Place::Shell(_)) {
             return self.go_or_open(p);
         }
+        // `C:\a.zip` or `C:\a.zip\folder`: typed, so also when another app opens such files.
+        let archive = explorer_core::archive_path(&p, |a| {
+            self.persist.settings.archives_as_folders && a.is_file() && explorer_sys::shell_browses(a)
+        });
         if matches!(classify(&p), Place::Network | Place::Server(_)) || p.is_dir() {
             self.navigate(p);
+        } else if let Some(folder) = archive.filter(|f| explorer_sys::shell_is_folder(f) || p.is_file()) {
+            self.navigate(folder);
         } else if p.exists() {
             if let Err(e) = explorer_sys::open(&p) {
                 self.status = Some(format!("Could not open {}: {e}", p.display()));
@@ -2032,6 +2068,10 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        if cut && self.in_archive() {
+            self.status = Some(ARCHIVE_READ_ONLY.into());
+            return;
+        }
         if self.in_shell_folder() || paths.iter().any(|p| p.starts_with(explorer_core::SHELL)) {
             // The shell's data object: files on a phone can then be pasted anywhere.
             if let Err(e) = explorer_sys::shell_verb(self.hwnd, &self.cur, &paths, if cut { "cut" } else { "copy" }) {
@@ -2077,6 +2117,10 @@ impl App {
     }
 
     pub fn paste_into(&mut self, dest: PathBuf) {
+        if explorer_core::archive_of(&dest).is_some() {
+            self.status = Some(ARCHIVE_READ_ONLY.into());
+            return;
+        }
         if matches!(classify(&dest), Place::Shell(_)) {
             // Into a phone folder: the shell's copy engine talks MTP (the folder's own Paste
             // verb does nothing there).
@@ -2115,6 +2159,10 @@ impl App {
         let paths = self.selected_paths();
         if self.in_shell_folder() {
             if paths.is_empty() {
+                return;
+            }
+            if self.in_archive() {
+                self.status = Some(ARCHIVE_READ_ONLY.into());
                 return;
             }
             let desc = format!("Deleted {} item(s)", paths.len());
@@ -2238,6 +2286,9 @@ impl App {
     /// Paste is offered when the clipboard has files or shell items. Checked at most twice a
     /// second.
     pub fn can_paste(&mut self) -> bool {
+        if self.in_archive() {
+            return false;
+        }
         let fresh = self.paste_ready.1.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
         if !fresh {
             self.paste_ready = (explorer_sys::clipboard_has_data(), Some(Instant::now()));
@@ -3380,6 +3431,13 @@ impl App {
                                 "Expand to open folder in navigation pane",
                             );
                             ui.checkbox(&mut self.persist.settings.show_libraries, "Show libraries in navigation pane");
+                            ui.checkbox(
+                                &mut self.persist.settings.archives_as_folders,
+                                "Open zip files and other archives like folders",
+                            )
+                            .on_hover_text(
+                                "Only where Windows' own Explorer opens them, not when another app such as 7-Zip does.",
+                            );
                             ui.checkbox(&mut self.persist.settings.fast_file_ops, "Copy and delete many files faster")
                                 .on_hover_text(
                                     "Works on several files at once on this PC's own drives. Turn off to use only \
@@ -3402,6 +3460,7 @@ impl App {
                             self.persist.settings.nav_expand_to_open = false;
                             self.persist.settings.show_libraries = true;
                             self.persist.settings.fast_file_ops = true;
+                            self.persist.settings.archives_as_folders = true;
                             self.status = Some("View settings restored to defaults".into());
                         }
                     }

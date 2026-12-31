@@ -446,6 +446,41 @@ pub fn shell_free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// Whether the shell can show the file `path` like a folder: a zip file, and rar, 7z, tar and others
+/// where this Windows knows them.
+pub fn shell_browses(path: &Path) -> bool {
+    #[cfg(windows)]
+    return shell_ns::browses(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Whether files with extension `ext` ("zip") open in Windows' own Explorer, and not in another app
+/// the user chose for them.
+pub fn opens_in_explorer(ext: &str) -> bool {
+    #[cfg(windows)]
+    return shell_ns::opens_in_explorer(ext);
+    #[cfg(not(windows))]
+    {
+        let _ = ext;
+        false
+    }
+}
+
+/// Copies shell items (files in an archive) into the folder `dest`. Blocks; `Ok(false)`: cancelled.
+pub fn shell_copy(hwnd: isize, items: &[PathBuf], dest: &Path) -> io::Result<bool> {
+    #[cfg(windows)]
+    return shell_ns::copy(hwnd, items, dest);
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, items, dest);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "the shell namespace needs Windows"))
+    }
+}
+
 /// Pastes the clipboard (files, or shell items such as a phone's photos) into `dest`, which
 /// may be a phone folder, through the shell's copy engine. Blocks; call off the UI thread.
 /// `Ok(false)`: cancelled, or nothing to paste.
