@@ -376,7 +376,9 @@ impl State {
 
     /// A gap ends when the next minute recorded begins, as its label in the chart says.
     fn when_gap(&self, g: &Gap) -> String {
-        self.when_range(g.start, g.end + 1)
+        // The time before the first minute kept has no beginning of its own.
+        let start = if g.kind == view::GapKind::NoData { g.from } else { g.start };
+        self.when_range(start, g.end + 1)
     }
 
     fn set_metric(&mut self, m: Metric) {

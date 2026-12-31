@@ -28,6 +28,7 @@ public static class SmokeWin32 {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 }
 "@
 [SmokeWin32]::SetProcessDPIAware() | Out-Null
@@ -109,6 +110,8 @@ try {
     # In the corner of the screen (SWP_NOSIZE | SWP_NOZORDER): the runner's screen is small, and
     # where Windows puts a new window part of it may be off the screen.
     [SmokeWin32]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 5) | Out-Null
+    # The pointer at the right edge of the screen, so that nothing is hovered.
+    [SmokeWin32]::SetCursorPos(32000, 300) | Out-Null
     Start-Sleep -Milliseconds 500
     $r = New-Object SmokeWin32+RECT
     [SmokeWin32]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null

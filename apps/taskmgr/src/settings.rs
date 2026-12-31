@@ -321,6 +321,8 @@ impl Rows<'_> {
                 control(ui);
                 ui.add_space(8.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    // The text of a switch's row is part of a button.
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.add_space(if hint.is_empty() { (height - 18.0) / 2.0 } else { 0.0 });
                     ui.label(name);
                     if !hint.is_empty() {
@@ -428,6 +430,9 @@ pub fn show(
         let set = taskmgr_sys::set_replaces_taskmgr_as_admin;
         let msg = rows.any(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
+            if !cfg!(windows) {
+                ui.label("Default app");
+            }
             default_app.show(ui, &crate::DEFAULT_APP, crate::taskmgr_handler, set)
         });
         if let Some(msg) = msg.inner {
