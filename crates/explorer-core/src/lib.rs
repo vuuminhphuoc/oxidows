@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+pub mod fastops;
 pub mod query;
 pub use query::{DateFilter, Kind, Query, SearchFilters, SizeFilter};
 
@@ -1472,6 +1473,37 @@ pub fn expand_env(text: &str, var: impl Fn(&str) -> Option<String>) -> String {
     out
 }
 
+/// A command typed in the address bar ("cmd", "code .", "wt -p Ubuntu") as the program's bare
+/// name and the rest. `None` for anything that looks like a path or an address instead.
+pub fn split_command(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim();
+    let (name, args) = text.split_once(char::is_whitespace).map_or((text, ""), |(n, a)| (n, a.trim_start()));
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '+');
+    (name.chars().all(plain) && name.contains(char::is_alphanumeric)).then_some((name, args))
+}
+
+/// Finds the program `name` in the folders of `path_var` (the `PATH` variable), as "cmd" →
+/// `C:\Windows\System32\cmd.exe`. Only full paths in `PATH` count, never the folder on screen: a
+/// downloaded "cmd.exe" must not run because its folder happens to be open.
+pub fn find_program(name: &str, path_var: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    const RUNS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+    let lower = name.to_ascii_lowercase();
+    let typed = RUNS.iter().any(|e| lower.ends_with(e) && lower.len() > e.len());
+    let ends: &[&str] = if typed { &[""] } else { &RUNS };
+    path_var
+        .split(';')
+        .map(|d| d.trim().trim_matches('"').trim_end_matches('\\'))
+        .filter(|d| is_full_path(d))
+        .find_map(|dir| ends.iter().map(|e| format!("{dir}\\{name}{e}")).find(|p| exists(p)))
+}
+
+/// `C:\…`, `C:` (a trimmed drive root) or `\\server\…`.
+fn is_full_path(dir: &str) -> bool {
+    let b = dir.as_bytes();
+    dir.starts_with(r"\\")
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b.get(2).is_none_or(|&c| c == b'\\'))
+}
+
 /// `shell:` folder names (case-insensitive, after the colon) as a path template with
 /// environment variables, or one of the virtual places. Known folders that can be
 /// redirected (Desktop, Documents, …) are resolved by the caller from the system first.
@@ -1818,6 +1850,31 @@ mod tests {
         // "é" is C3 A9; a read that stops after C3 drops it.
         assert_eq!(decode_text(b"caf\xC3").as_deref(), Some("caf"));
         assert!(is_text_ext("rs") && !is_text_ext("exe"));
+    }
+
+    #[test]
+    fn commands_in_the_address_bar() {
+        assert_eq!(split_command("cmd"), Some(("cmd", "")));
+        assert_eq!(split_command("  code   . "), Some(("code", ".")));
+        assert_eq!(split_command("notepad++ a.txt"), Some(("notepad++", "a.txt")));
+        assert_eq!(split_command(r#"wt -d "C:\a b""#), Some(("wt", r#"-d "C:\a b""#)));
+        for path in [r"C:\x", r"..\x", "a/b", r"\\pc\s", "C:", "..", ".", "", "shell:startup", "http://a", "%X%"] {
+            assert_eq!(split_command(path), None, "{path}");
+        }
+
+        let there = |p: &str| {
+            [r"C:\Windows\System32\cmd.exe", r"D:\Code\bin\code.cmd", r".\evil.exe", r"\evil.exe", r"D:\t.exe"]
+                .iter()
+                .any(|q| q.eq_ignore_ascii_case(p))
+        };
+        let path = r#".;;relative;C:\Windows\System32\;"D:\Code\bin";D:\"#;
+        let find = |n| find_program(n, path, there);
+        assert_eq!(find("cmd").as_deref(), Some(r"C:\Windows\System32\cmd.exe"));
+        assert_eq!(find("CMD.exe").as_deref(), Some(r"C:\Windows\System32\CMD.exe"));
+        assert_eq!(find("code").as_deref(), Some(r"D:\Code\bin\code.cmd"));
+        assert_eq!(find("t").as_deref(), Some(r"D:\t.exe"));
+        assert_eq!(find("evil"), None);
+        assert_eq!(find("nothing"), None);
     }
 
     #[test]

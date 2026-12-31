@@ -3,7 +3,8 @@
 //! Windows is the real target. A folder is read with one `FindFirstFileExW(FindExInfoBasic,
 //! FIND_FIRST_EX_LARGE_FETCH)` pass: name, size, time and attributes come with each record, so
 //! there is no per-file stat and no 8.3 short-name lookup. Copy, move and delete go through
-//! `SHFileOperationW`, which gives the standard progress, conflict and Recycle Bin behaviour.
+//! `SHFileOperationW`, which gives the standard progress, conflict and Recycle Bin behaviour;
+//! copying and deleting many files goes the quick way ([`fastops`]) where nothing needs asking.
 //! The clipboard uses `CF_HDROP`, so copy/paste works both ways with the built-in Explorer.
 //!
 //! The Unix module exists only so the app can be developed and screenshotted off Windows.
@@ -38,8 +39,14 @@ pub use name_order::{use_windows_name_order, windows_name_cmp};
 #[cfg(not(windows))]
 pub fn use_windows_name_order() {}
 
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod fast_windows;
+pub mod fastops;
 mod walk;
 pub use walk::walk_parallel;
+#[cfg(windows)]
+mod in_use;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
@@ -58,6 +65,41 @@ mod thumbs;
 mod wifi_direct;
 #[cfg(windows)]
 pub use preview::PreviewHost;
+
+/// An app that has a file open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUser {
+    pub pid: u32,
+    /// Its name as Windows tells it ("Notepad").
+    pub name: String,
+    /// For a Windows service, the service's short name.
+    pub service: Option<String>,
+}
+
+/// What [`in_use`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InUse {
+    pub users: Vec<FileUser>,
+    /// How many files were asked about.
+    pub files: usize,
+    /// The folder holds more files than [`MAX_IN_USE_FILES`]; the rest were not asked about.
+    pub partial: bool,
+}
+
+/// [`in_use`] asks about at most this many files.
+pub const MAX_IN_USE_FILES: usize = 5000;
+
+/// Which apps have `paths` open (for a folder: any file in it). Changes nothing. Blocking, so
+/// not for the UI thread; `cancel` stops it early.
+pub fn in_use(paths: &[PathBuf], cancel: &AtomicBool) -> io::Result<InUse> {
+    #[cfg(windows)]
+    return in_use::in_use(paths, cancel);
+    #[cfg(not(windows))]
+    {
+        let _ = (paths, cancel);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "only Windows can tell"))
+    }
+}
 
 /// Whether files with extension `ext` ("docx") have a registered preview handler.
 pub fn has_preview_handler(ext: &str) -> bool {
@@ -603,6 +645,11 @@ pub fn properties(path: &Path) -> io::Result<()> {
     imp::properties(path)
 }
 
+/// Starts the program at `exe` (a full path) with `args` as typed, in the folder `dir`.
+pub fn run_in(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
+    imp::run_in(exe, args, dir)
+}
+
 /// Opens a terminal (Windows Terminal if installed, else cmd) in `dir`.
 pub fn open_terminal(dir: &Path) -> io::Result<()> {
     imp::open_terminal(dir)
@@ -624,9 +671,19 @@ pub fn set_file_op_owner(hwnd: isize) {
     imp::set_file_op_owner(hwnd)
 }
 
-/// Runs a shell file operation and blocks until it finishes (call from a worker thread).
-/// Windows shows its own progress and "replace or skip" dialogs. Returns `Ok(false)` when the
-/// user cancelled part of it.
+/// Whether [`file_op`] may copy and delete many files the quick way ([`fastops`]) where that is
+/// certain to give the same result. On unless turned off.
+pub fn set_fast_file_ops(on: bool) {
+    #[cfg(windows)]
+    fast_windows::set_enabled(on);
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
+/// Runs a file operation and blocks until it finishes (call from a worker thread), through
+/// Windows' engine or, for many files where nothing needs asking, the quick way. Windows shows its
+/// own progress and "replace or skip" dialogs. Returns `Ok(false)` when the user cancelled part of
+/// it.
 pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
     imp::file_op(op, sources, dest, true)
 }

@@ -5,9 +5,11 @@
 mod dnd;
 mod gallery;
 mod grid;
+mod in_use;
 mod menus;
 mod nearby;
 mod pane;
+mod quick;
 mod settings;
 mod split;
 mod undo;
@@ -23,6 +25,9 @@ use std::time::{Duration, Instant};
 
 use explorer_core::{Entry, History, Place, SortKey, child_path, classify, parent_path, unique_name, validate_name};
 use explorer_sys::{Drive, FileOp};
+
+/// Letters typed closer together than this belong to one name.
+const TYPE_AHEAD: Duration = Duration::from_millis(900);
 
 /// Results from worker threads. Listing messages carry the generation they were started for,
 /// so batches from a folder the user already left are dropped.
@@ -173,6 +178,7 @@ enum Dialog {
     MapDrive(MapDrive),
     ConfirmPurge(Vec<Entry>),
     AddGalleryFolder(String),
+    InUse(in_use::InUseDialog),
 }
 
 /// A name being edited in place in the file list (F2, New folder, New ▸ type), as Explorer
@@ -196,6 +202,9 @@ pub struct MapDrive {
     pub path: String,
     pub persistent: bool,
 }
+
+/// How many closed tabs Ctrl+Shift+T can bring back.
+const MAX_CLOSED_TABS: usize = 20;
 
 /// A tab that is not on screen: just enough to bring it back (the listing is re-read, which
 /// takes milliseconds, rather than kept in memory).
@@ -295,6 +304,8 @@ struct App {
     pub list_rect: Option<egui::Rect>,
     pub redo_stack: Vec<undo::Undoable>,
     preview: Option<(PathBuf, pane::PreviewState)>,
+    /// Quick look (Space) is open.
+    pub quick: bool,
 
     /// Selected names (names survive refreshes; indices don't).
     selected: HashSet<String>,
@@ -361,6 +372,8 @@ struct App {
     pub tree: HashMap<PathBuf, Vec<String>>,
     tree_pending: HashSet<PathBuf>,
     pub active_tab: usize,
+    /// Closed tabs and where they were, newest last (Ctrl+Shift+T).
+    pub closed_tabs: Vec<(usize, TabSnap)>,
     pub reveal_tree: Option<PathBuf>,
     fullscreen: bool,
     pub wheel_zoom_accum: f32,
@@ -444,6 +457,7 @@ impl App {
             list_rect: None,
             redo_stack: Vec::new(),
             preview: None,
+            quick: false,
             selected: HashSet::new(),
             cursor: None,
             anchor: None,
@@ -491,6 +505,7 @@ impl App {
             tree: HashMap::new(),
             tree_pending: HashSet::new(),
             active_tab: 0,
+            closed_tabs: Vec::new(),
             reveal_tree: None,
             fullscreen: false,
             wheel_zoom_accum: 0.0,
@@ -512,6 +527,10 @@ impl App {
             default_app: ui_common::default_app::DefaultApp::new(cfg!(windows).then(folder_handler)),
             split: None,
         };
+        // OXI_EXPLORER_IN_USE=<file> asks about it at start, for screenshots.
+        if let Some(path) = std::env::var_os("OXI_EXPLORER_IN_USE") {
+            app.dialog = Some(Dialog::InUse(in_use::InUseDialog::new(vec![path.into()], &app.ctx)));
+        }
         let s = app.persist.settings.clone();
         app.apply_settings(&s);
         let first = app.snapshot();
@@ -522,6 +541,15 @@ impl App {
         app.load_drives();
         if let Some(p) = app.persist.settings.split.clone() {
             app.open_split(p);
+        }
+        // OXI_EXPLORER_QUICK=<file> opens quick look on it at start, for screenshots.
+        if let Some(file) = std::env::var_os("OXI_EXPLORER_QUICK")
+            && let Ok(p) = std::path::absolute(file)
+            && let (Some(dir), Some(name)) = (p.parent(), p.file_name())
+        {
+            app.navigate(dir.to_path_buf());
+            app.pending_select = Some(name.to_string_lossy().into_owned());
+            app.quick = true;
         }
         app
     }
@@ -1316,18 +1344,43 @@ impl App {
     }
 
     pub fn close_tab(&mut self, i: usize) {
+        if let Some(tab) = self.take_tab(i) {
+            self.remember_closed([(i, tab)]);
+        }
+    }
+
+    /// Removes tab `i` from the bar. The last one closes the window instead.
+    fn take_tab(&mut self, i: usize) -> Option<TabSnap> {
         if self.tabs.len() <= 1 {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+            return None;
         }
         if i == self.active_tab {
             let next = if i + 1 < self.tabs.len() { i + 1 } else { i - 1 };
             self.switch_tab(next);
         }
-        self.tabs.remove(i);
+        let tab = self.tabs.remove(i);
         if self.active_tab > i {
             self.active_tab -= 1;
         }
+        Some(tab)
+    }
+
+    fn remember_closed(&mut self, tabs: impl IntoIterator<Item = (usize, TabSnap)>) {
+        self.closed_tabs.extend(tabs);
+        let over = self.closed_tabs.len().saturating_sub(MAX_CLOSED_TABS);
+        self.closed_tabs.drain(..over);
+    }
+
+    /// Brings back the tab closed last, with its history, where it was.
+    pub fn reopen_tab(&mut self) {
+        let Some((at, tab)) = self.closed_tabs.pop() else { return };
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        if self.active_tab >= at {
+            self.active_tab += 1;
+        }
+        self.switch_tab(at);
     }
 
     /// Duplicates tab `i`: creates a new tab right of `i` on the same folder and focuses it.
@@ -1360,9 +1413,10 @@ impl App {
         }
         self.switch_tab(i);
         let tab = self.tabs.remove(i);
-        self.tabs.clear();
-        self.tabs.push(tab);
+        // From the right, so reopening them one by one puts each back where it was.
+        let others = std::mem::replace(&mut self.tabs, vec![tab]).into_iter().enumerate();
         self.active_tab = 0;
+        self.remember_closed(others.map(|(n, t)| (if n < i { n } else { n + 1 }, t)).rev().collect::<Vec<_>>());
     }
 
     /// Closes all tabs to the right of `i`, keeping `active_tab` valid.
@@ -1373,7 +1427,8 @@ impl App {
         if self.active_tab > i {
             self.switch_tab(i);
         }
-        self.tabs.truncate(i + 1);
+        let closed: Vec<_> = self.tabs.drain(i + 1..).enumerate().map(|(n, t)| (i + 1 + n, t)).rev().collect();
+        self.remember_closed(closed);
     }
 
     pub fn tab_title(&self, i: usize) -> String {
@@ -1687,6 +1742,7 @@ impl App {
     }
 
     fn submit_address(&mut self, text: &str) {
+        let typed = text;
         let t = text.trim().trim_matches('"');
         if t.is_empty() {
             return;
@@ -1738,9 +1794,29 @@ impl App {
             if let Err(e) = explorer_sys::open(&p) {
                 self.status = Some(format!("Could not open {}: {e}", p.display()));
             }
-        } else {
+        } else if !self.run_command(typed) {
             self.status = Some(format!("Can't find '{t}'. Check the spelling and try again."));
         }
+    }
+
+    /// "cmd", "powershell" or "code ." in the address bar runs in the folder on screen, as in
+    /// Explorer. `false` if there is no such program.
+    fn run_command(&mut self, text: &str) -> bool {
+        if classify(&self.cur) != Place::Local {
+            return false;
+        }
+        let Some((name, args)) = explorer_core::split_command(text) else { return false };
+        // Not `exists()`: it follows links, and Store apps' links (wt.exe) can't be followed.
+        let there = |p: &str| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
+        let path = std::env::var("PATH").unwrap_or_default();
+        let Some(exe) = explorer_core::find_program(name, &path, there) else { return false };
+        // Windows Terminal starts in its own folder unless told otherwise.
+        let is_wt = args.is_empty() && exe.to_ascii_lowercase().ends_with("\\wt.exe");
+        let args = if is_wt { "-d ." } else { args };
+        if let Err(e) = explorer_sys::run_in(Path::new(&exe), args, &self.cur) {
+            self.status = Some(format!("Could not start {name}: {e}"));
+        }
+        true
     }
 
     /// Goes into a folder (a phone's too) or opens a file.
@@ -2303,8 +2379,9 @@ impl App {
     /// A tab dragged out of the bar: its folder opens in a new window and the tab closes.
     pub fn tear_off_tab(&mut self, i: usize) {
         let folder = if i == self.active_tab { self.cur.clone() } else { self.tabs[i].cur.clone() };
+        // It lives on in the other window, so it is not one to reopen here.
         if self.open_window(&folder) {
-            self.close_tab(i);
+            self.take_tab(i);
         }
     }
 
@@ -2359,6 +2436,10 @@ impl App {
         }
         if ui.input_mut(|i| i.consume_key(ctrl | Modifiers::SHIFT, Key::S)) {
             self.toggle_split();
+        }
+        // With Shift first: a plain Ctrl+T also matches while Shift is held.
+        if ui.input_mut(|i| i.consume_key(ctrl | Modifiers::SHIFT, Key::T)) {
+            self.reopen_tab();
         }
         let (new_tab, close_tab, prev_tab, next_tab) = ui.input_mut(|i| {
             (
@@ -2462,7 +2543,13 @@ impl App {
         let mut moved: Option<(usize, bool)> = None; // (new position, extend selection)
         let mut events = Vec::new();
         let popup_open = egui::Popup::is_any_open(ui.ctx());
+        // Space opens and closes quick look, unless it is part of a name being typed ("my d…").
+        let typing = !self.type_ahead.0.is_empty() && self.type_ahead.1.elapsed() < TYPE_AHEAD;
+        let mut space = false;
         ui.input_mut(|i| {
+            if !typing && !popup_open {
+                space = i.consume_key(Modifiers::NONE, Key::Space);
+            }
             let shift = i.modifiers.shift;
             // In the icon views the arrows follow the grid (Left/Right too); in Details they
             // move up and down the list.
@@ -2532,9 +2619,10 @@ impl App {
                     // On Windows Ctrl+V is read directly (see `ctrl_v_down`), so ignore egui's
                     // text paste there to avoid pasting twice.
                     egui::Event::Paste(_) if !cfg!(windows) => events.push("paste"),
+                    egui::Event::Text(t) if space && t == " " => {}
                     egui::Event::Text(t) if !i.modifiers.command => {
                         let (buf, at) = &mut self.type_ahead;
-                        if at.elapsed() > Duration::from_millis(900) {
+                        if at.elapsed() > TYPE_AHEAD {
                             buf.clear();
                         }
                         buf.push_str(t);
@@ -2545,8 +2633,19 @@ impl App {
                 }
             }
         });
+        if space {
+            self.toggle_quick();
+        }
+        if self.quick {
+            // Looking at a file: only keys that make sense there. Esc puts it away and keeps the
+            // selection.
+            if events.iter().any(|e| matches!(*e, "none" | "open")) {
+                self.set_quick(false);
+            }
+            events.retain(|e| matches!(*e, "open" | "copy" | "copypath"));
+        }
         if let Some((pos, extend)) = moved {
-            if extend {
+            if extend && !self.quick {
                 self.select_range(pos)
             } else {
                 self.select_only(pos)
@@ -2731,6 +2830,7 @@ impl eframe::App for App {
         self.list_rect = Some(list.response.rect);
         split::mark_main(self, ui);
         view::dialog(self, ui);
+        quick::show(self, &ctx);
         nearby::show(self, ui);
         if self.about_open {
             let mut open = true;
@@ -3251,6 +3351,11 @@ impl App {
                                 "Expand to open folder in navigation pane",
                             );
                             ui.checkbox(&mut self.persist.settings.show_libraries, "Show libraries in navigation pane");
+                            ui.checkbox(&mut self.persist.settings.fast_file_ops, "Copy and delete many files faster")
+                                .on_hover_text(
+                                    "Works on several files at once on this PC's own drives. Turn off to use only \
+                                     Windows' own copying and deleting.",
+                                );
                         });
                         ui.add_space(8.0);
                         if ui.button("Restore defaults").clicked() {
@@ -3267,6 +3372,7 @@ impl App {
                             self.persist.settings.show_status_bar = true;
                             self.persist.settings.nav_expand_to_open = false;
                             self.persist.settings.show_libraries = true;
+                            self.persist.settings.fast_file_ops = true;
                             self.status = Some("View settings restored to defaults".into());
                         }
                     }

@@ -63,6 +63,12 @@ pub fn item(ui: &mut Ui, info: &ItemInfo, action: &mut Option<Action>) {
         ui.close();
     }
 
+    // (2b) Files: Quick look
+    if !info.is_dir && ui_common::menu_item(ui, Icon::View, "Quick look", Some("Space")).clicked() {
+        *action = Some(Action::QuickLook);
+        ui.close();
+    }
+
     // (3) Files, Windows only: Open with…
     if !info.is_dir && info.shell && ui_common::menu_item(ui, Icon::OpenWith, "Open with…", None).clicked() {
         *action = Some(Action::Verb("openas"));
@@ -119,6 +125,12 @@ pub fn item(ui: &mut Ui, info: &ItemInfo, action: &mut Option<Action>) {
     // (6) Copy as path
     if ui_common::menu_item(ui, Icon::Link, "Copy as path", Some("Ctrl+Shift+C")).clicked() {
         *action = Some(Action::CopyPath);
+        ui.close();
+    }
+
+    // Windows only: which apps have it open
+    if info.shell && ui_common::menu_item(ui, Icon::Info, "What is using this?", None).clicked() {
+        *action = Some(Action::InUse);
         ui.close();
     }
 

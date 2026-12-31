@@ -76,6 +76,7 @@ pub fn tab_bar(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             enum TabAction {
                 New,
+                Reopen,
                 Duplicate(usize),
                 MoveToNewWindow(usize),
                 Close(usize),
@@ -154,6 +155,16 @@ pub fn tab_bar(app: &mut App, ui: &mut Ui) {
                         tab_choice = Some(TabAction::Duplicate(i));
                         ui.close();
                     }
+                    if ui_common::MenuItem::new("Reopen closed tab")
+                        .icon(Icon::Undo)
+                        .shortcut("Ctrl+Shift+T")
+                        .enabled(!app.closed_tabs.is_empty())
+                        .ui(ui)
+                        .clicked()
+                    {
+                        tab_choice = Some(TabAction::Reopen);
+                        ui.close();
+                    }
                     if ui_common::MenuItem::new("Move tab to new window")
                         .icon(Icon::NewWindow)
                         .enabled(app.tabs.len() > 1)
@@ -214,6 +225,7 @@ pub fn tab_bar(app: &mut App, ui: &mut Ui) {
             if let Some(choice) = tab_choice {
                 match choice {
                     TabAction::New => app.new_tab(PathBuf::from(explorer_core::HOME), true),
+                    TabAction::Reopen => app.reopen_tab(),
                     TabAction::Duplicate(i) => app.duplicate_tab(i),
                     TabAction::MoveToNewWindow(i) => app.tear_off_tab(i),
                     TabAction::Close(i) => app.close_tab(i),
@@ -1489,6 +1501,7 @@ pub enum Action {
     Copy(bool),
     Paste(PathBuf),
     CopyPath,
+    QuickLook,
     Rename,
     Delete(bool),
     Properties(PathBuf),
@@ -1500,6 +1513,8 @@ pub enum Action {
     Pin(PathBuf, bool),
     TerminalAt(PathBuf),
     Share,
+    /// Which apps have the selected items open.
+    InUse,
 }
 
 pub fn file_list(app: &mut App, ui: &mut Ui) {
@@ -2191,7 +2206,12 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
         }
         Some(Action::Copy(cut)) => app.copy_selection(cut),
         Some(Action::Paste(dest)) => app.paste_into(dest),
+        Some(Action::InUse) => {
+            let paths = app.selected_paths();
+            app.dialog = Some(Dialog::InUse(crate::in_use::InUseDialog::new(paths, ui.ctx())));
+        }
         Some(Action::CopyPath) => app.copy_as_path(ui.ctx()),
+        Some(Action::QuickLook) => app.toggle_quick(),
         Some(Action::Rename) => app.begin_rename(),
         Some(Action::Restore) => app.restore_selection(),
         Some(Action::OpenInNewTab(pos)) => {
@@ -2365,6 +2385,11 @@ pub fn dialog(app: &mut App, ui: &mut Ui) {
                 let items = std::mem::take(items);
                 app.purge_items(&items);
             } else if !no && !modal.should_close() {
+                app.dialog = Some(d);
+            }
+        }
+        Dialog::InUse(window) => {
+            if window.show(ui) {
                 app.dialog = Some(d);
             }
         }
