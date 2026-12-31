@@ -23,12 +23,12 @@ pub enum Dialog {
         text: String,
         action: ConfirmAction,
     },
-    /// Result of "Analyze wait chain"; `names` labels the blocking processes.
+    /// Result of "Analyze wait chain"; `names` labels the blocking processes the last reading had.
     WaitChain {
         pid: u32,
         name: String,
         chains: Vec<taskmgr_core::WaitChain>,
-        names: Vec<(u32, String)>,
+        names: Vec<(u32, Option<String>)>,
     },
 }
 
@@ -220,7 +220,7 @@ fn wait_chain(
     rows: &[ProcessRow],
     (pid, name): (u32, &str),
     chains: &[taskmgr_core::WaitChain],
-    names: &[(u32, String)],
+    names: &[(u32, Option<String>)],
 ) -> bool {
     if chains.is_empty() {
         ui.label(format!("{name} ({pid}) is running normally: none of its threads are waiting on another process."));
@@ -237,9 +237,13 @@ fn wait_chain(
             }
             for (p, n) in names {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{n} ({p})"));
+                    ui.label(format!("{} ({p})", n.as_deref().unwrap_or("process")));
                     if ui.button("End process").clicked() {
-                        processes::end_task(status, rows, *p, n);
+                        match n {
+                            Some(n) => processes::end_task(status, rows, *p, n),
+                            // Started after the last reading, so there is no name to check.
+                            None => processes::end_now(status, *p, "process"),
+                        }
                     }
                 });
             }
@@ -300,7 +304,7 @@ mod tests {
                     pid: 4,
                     name: "a.exe".into(),
                     chains: (0..30).map(chain).collect(),
-                    names: (0..30).map(|i| (i, "b.exe".into())).collect(),
+                    names: (0..30).map(|i| (i, Some("b.exe".into()))).collect(),
                 },
             ),
         ]

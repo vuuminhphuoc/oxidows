@@ -209,6 +209,11 @@ pub fn end_task(status: &Status, rows: &[ProcessRow], pid: u32, name: &str) {
         status.set(format!("{name} ({pid}) has already exited"));
         return;
     }
+    end_now(status, pid, name);
+}
+
+/// Ends whatever has the number `pid`. Only for a process no reading has named yet; otherwise [`end_task`].
+pub fn end_now(status: &Status, pid: u32, name: &str) {
     status.set(match taskmgr_sys::end_process(pid) {
         Ok(()) => format!("Ended {name} ({pid})"),
         Err(e) => format!("Could not end {name} ({pid}): {e}"),
@@ -400,10 +405,10 @@ fn process_menu(
         if ui.button("Analyze wait chain").clicked() {
             match taskmgr_sys::wait_chain(p.pid) {
                 Ok(chains) => {
-                    let mut names: Vec<(u32, String)> = Vec::new();
+                    let mut names: Vec<(u32, Option<String>)> = Vec::new();
                     for b in chains.iter().flat_map(|c| &c.blocking) {
                         if !names.iter().any(|(q, _)| q == b) {
-                            let n = rows.iter().find(|r| r.pid == *b).map_or("process".to_string(), |r| r.name.clone());
+                            let n = rows.iter().find(|r| r.pid == *b).map(|r| r.name.clone());
                             names.push((*b, n));
                         }
                     }
