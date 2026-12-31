@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use explorer_sys::fast_windows::{ProgressWindow, Rules, describe, run_quietly};
+use explorer_sys::fast_windows::{ProgressWindow, Rules, describe, run_quietly, run_to_the_end};
 use explorer_sys::fastops::{Flow, Outcome, Refused, Status};
 use explorer_sys::{FileOp, file_op_silent};
 
@@ -180,6 +180,92 @@ fn delete_takes_read_only_files_and_leaves_files_in_use() {
     assert!(busy.exists() && beside.exists());
     run_quietly(FileOp::Delete, std::slice::from_ref(&tree), None, &RULES).unwrap();
     assert!(!tree.exists() && beside.exists());
+}
+
+/// The yes was for what was there when the question came. What another program saves into the
+/// folders while they are being deleted stays, also when Windows is given a file that would not go.
+#[test]
+fn delete_never_takes_what_was_saved_meanwhile() {
+    let t = Temp::new("late");
+    let (late, again, made) = (t.at(r"src\tree\d1\late.docx"), t.at(r"src\loose.txt"), t.at(r"src\tree\new\x.txt"));
+    let save = || {
+        for p in [&late, &again, &made] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "just saved").unwrap();
+        }
+    };
+    let kept = || [&late, &again, &made].iter().all(|p| fs::read_to_string(p).is_ok_and(|s| s == "just saved"));
+    for in_use in [false, true] {
+        let tree = sample(&t);
+        fs::remove_dir_all(t.at(r"src\tree\new")).ok();
+        fs::remove_file(&late).ok();
+        fs::write(&again, "old").unwrap();
+        let busy = t.put(r"src\tree\d1\busy.db", "busy");
+        let held = in_use.then(|| fs::File::options().read(true).share_mode(0).open(&busy).unwrap());
+        let r = run_to_the_end(FileOp::Delete, &[tree.clone(), again.clone()], None, &RULES, save).unwrap();
+        drop(held);
+        assert!(kept(), "in use: {in_use}, {r:?}");
+        assert_eq!((busy.exists(), matches!(r, Ok(true))), (in_use, !in_use), "{r:?}");
+        // Nothing else is left: the two folders above and the new one, with their files.
+        assert_eq!(snapshot(&tree).len(), 4 + usize::from(in_use));
+    }
+    // A file that is free again by then goes, and its folders with it.
+    fs::remove_dir_all(t.at("src")).unwrap();
+    let tree = sample(&t);
+    let busy = t.put(r"src\tree\d1\busy.db", "busy");
+    let held = fs::File::options().read(true).share_mode(0).open(&busy).unwrap();
+    assert!(run_to_the_end(FileOp::Delete, std::slice::from_ref(&tree), None, &RULES, || drop(held)).unwrap().unwrap());
+    assert!(!tree.exists());
+}
+
+/// Windows would take "Studio Inc." for its neighbour "Studio Inc".
+#[test]
+fn a_name_windows_shortens_never_costs_its_neighbour() {
+    let t = Temp::new("neighbour");
+    let (with, without) = (t.at(r"src\Studio Inc."), t.at(r"src\Studio Inc"));
+    let exact = PathBuf::from(format!(r"\\?\{}", with.display()));
+    for dir in [&exact, &without] {
+        fs::create_dir_all(dir).unwrap();
+        for i in 0..40 {
+            fs::write(dir.join(format!("{i}.txt")), "x").unwrap();
+        }
+    }
+    let count = |d: &Path| fs::read_dir(d).unwrap().count();
+    // One file in use, so something is left for Windows.
+    let held = fs::File::options().read(true).share_mode(0).open(exact.join("7.txt")).unwrap();
+    let src = std::slice::from_ref(&with);
+    assert!(run_to_the_end(FileOp::Delete, src, None, &RULES, || ()).unwrap().is_err());
+    drop(held);
+    assert_eq!((count(&exact), count(&without)), (1, 40));
+    // And where Windows' engine is used from the start.
+    for (op, dest) in [
+        (FileOp::Delete, None),
+        (FileOp::Recycle, None),
+        (FileOp::Move, Some(t.at("dst"))),
+        (FileOp::Copy, Some(t.at("dst"))),
+    ] {
+        assert!(file_op_silent(op, src, dest.as_deref()).is_err(), "{op:?}");
+    }
+    assert!(file_op_silent(FileOp::Copy, &[without.join("1.txt")], Some(&with)).is_err());
+    assert_eq!((count(&exact), count(&without), count(&t.at("dst"))), (1, 40, 0));
+    fs::remove_dir_all(&exact).unwrap();
+}
+
+/// What could not be copied at first is offered again, whatever became of the others.
+#[test]
+fn a_file_that_is_gone_does_not_keep_the_others_from_being_copied() {
+    let t = Temp::new("gone");
+    let tree = sample(&t);
+    let (gone, busy) = (t.put(r"src\tree\d1\gone.tmp", "g"), t.put(r"src\tree\d1\busy.db", "busy"));
+    let hold = |p: &Path| fs::File::options().read(true).share_mode(0).open(p).unwrap();
+    let (h1, h2) = (hold(&gone), hold(&busy));
+    let r = run_to_the_end(FileOp::Copy, &[tree], Some(&t.at("dst")), &RULES, || {
+        drop((h1, h2));
+        fs::remove_file(&gone).unwrap();
+    });
+    assert!(r.unwrap().unwrap());
+    assert_eq!(fs::read_to_string(t.at(r"dst\tree\d1\busy.db")).unwrap(), "busy");
+    assert_eq!(snapshot(&t.at("dst")), snapshot(&t.at("src")));
 }
 
 #[test]

@@ -397,13 +397,13 @@ pub(crate) fn shell_file_op(
 }
 
 /// A permanent delete the user has already said yes to. Errors still show.
-pub(crate) fn shell_delete_confirmed(sources: &[PathBuf]) -> io::Result<bool> {
-    shell_op(FO_DELETE, FOF_NOCONFIRMATION, sources, None, true)
+pub(crate) fn shell_delete_confirmed(sources: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    shell_op(FO_DELETE, FOF_NOCONFIRMATION, sources, None, interactive)
 }
 
 /// Copies each file to the full path at the same place in `to`.
-pub(crate) fn shell_copy_each(from: &[PathBuf], to: &[PathBuf]) -> io::Result<bool> {
-    shell_op(FO_COPY, FOF_ALLOWUNDO | FOF_MULTIDESTFILES, from, Some(to), true)
+pub(crate) fn shell_copy_each(from: &[PathBuf], to: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    shell_op(FO_COPY, FOF_ALLOWUNDO | FOF_MULTIDESTFILES, from, Some(to), interactive)
 }
 
 fn shell_op(
@@ -415,6 +415,14 @@ fn shell_op(
 ) -> io::Result<bool> {
     if sources.is_empty() {
         return Ok(true);
+    }
+    // The engine takes only ordinary paths, and would work on the neighbour of such an item.
+    let mut all = sources.iter().chain(dest.into_iter().flatten()).map(|p| p.to_string_lossy());
+    if let Some(p) = all.find(|p| explorer_core::fastops::loses_its_ending(p)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Windows can't work on {p}: a name in it ends with a dot or a space. Nothing was changed there"),
+        ));
     }
     com_init();
     let from = double_nul(sources);

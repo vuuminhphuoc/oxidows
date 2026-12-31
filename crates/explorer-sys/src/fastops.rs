@@ -263,6 +263,8 @@ pub struct Outcome {
     pub files_left: Vec<(PathBuf, PathBuf)>,
     /// Folders that could not be made at the destination: (source, the folder to put it in).
     pub dirs_left: Vec<(PathBuf, PathBuf)>,
+    /// Files of a permanent delete that could not be deleted.
+    pub undeleted: Vec<PathBuf>,
     /// What went wrong, for tests and logs. Also there when a second try helped.
     pub errors: Vec<String>,
 }
@@ -333,8 +335,8 @@ pub fn copy(plan: &Plan, dest: &Path, threads: usize, monitor: Monitor<'_>) -> O
 }
 
 /// Deletes everything in `plan` for good. A folder goes only once it is empty, so anything that
-/// could not be deleted, or was added meanwhile, stays with its folders. `true` = cancelled.
-pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> bool {
+/// could not be deleted, or was added meanwhile, stays with its folders.
+pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> Outcome {
     let gate = Gate::new();
     let total = Status {
         items_total: (plan.files.len() + plan.dirs.len()) as u64,
@@ -342,11 +344,15 @@ pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> bool {
         ..Default::default()
     };
     let items = AtomicU64::new(0);
+    let undeleted = Mutex::new(Vec::new());
     let status = || Status { items: items.load(Ordering::Relaxed), bytes: gate.bytes.load(Ordering::Relaxed), ..total };
     run(plan.files.len(), threads, &gate, &status, monitor, &|i| {
         let f = &plan.files[i];
         // `remove_file` refuses folders, and removes read-only files as Windows' engine does.
-        let _ = std::fs::remove_file(plan.base.join(plan.rel(f)));
+        let path = plan.base.join(plan.rel(f));
+        if std::fs::remove_file(&path).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
+            undeleted.lock().unwrap().push(path);
+        }
         gate.add_bytes(f.size);
         items.fetch_add(1, Ordering::Relaxed);
     });
@@ -362,7 +368,34 @@ pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> bool {
         let _ = std::fs::remove_dir(plan.base.join(rel));
         items.fetch_add(1, Ordering::Relaxed);
     }
-    gate.is_cancelled()
+    let mut undeleted = undeleted.into_inner().unwrap();
+    undeleted.sort();
+    Outcome { cancelled: gate.is_cancelled(), undeleted, ..Default::default() }
+}
+
+/// Removes the folders of `plan` that are empty by now. Never anything in them.
+pub fn remove_emptied(plan: &Plan) {
+    for rel in plan.dirs.iter().rev() {
+        let _ = std::fs::remove_dir(plan.base.join(rel));
+    }
+}
+
+/// The topmost folders of `plan` that are still there without a single file (or link) in them:
+/// nothing but a lack of rights, or a program that uses one, can have kept them.
+pub fn empty_folders_left(plan: &Plan) -> Vec<PathBuf> {
+    fn hollow(d: &Path) -> bool {
+        std::fs::read_dir(d).is_ok_and(|mut items| {
+            items.all(|e| e.is_ok_and(|e| e.file_type().is_ok_and(|t| t.is_dir()) && hollow(&e.path())))
+        })
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for rel in &plan.dirs {
+        let d = plan.base.join(rel);
+        if !out.iter().any(|o| d.starts_with(o)) && hollow(&d) {
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// One selected item on its way to the Recycle Bin.
@@ -692,12 +725,21 @@ mod tests {
         let p = scan(&t.0.join("src"), &names(&["pkg", "loose.txt"]), LONG).unwrap();
         // Written after the scan: must survive, with its folders.
         let late = t.put("src/pkg/deep/late.txt", "late");
-        assert!(!delete(&p, 4, &mut |_| Flow::Go));
+        assert_eq!(delete(&p, 4, &mut |_| Flow::Go), Outcome::default());
         assert!(beside.exists() && late.exists());
+        // Not after a second round either, and its folders don't count as empty.
+        remove_emptied(&p);
+        assert!(late.exists());
+        assert!(empty_folders_left(&p).is_empty());
         assert_eq!(tree(&t.0.join("src")).len(), 2);
         let p = scan(&t.0.join("src"), &names(&["pkg"]), LONG).unwrap();
-        assert!(!delete(&p, 4, &mut |_| Flow::Go));
+        assert_eq!(delete(&p, 4, &mut |_| Flow::Go), Outcome::default());
         assert!(!t.0.join("src/pkg").exists() && beside.exists());
+        // Folders that would not go are named once, by the topmost one.
+        fs::create_dir_all(t.0.join("src/pkg/deep")).unwrap();
+        assert_eq!(empty_folders_left(&p), [t.0.join("src/pkg")]);
+        remove_emptied(&p);
+        assert!(!t.0.join("src/pkg").exists());
     }
 
     fn recycled(t: &Temp, rel: &str) -> Recycled {
