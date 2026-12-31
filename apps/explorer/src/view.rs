@@ -600,6 +600,36 @@ pub fn toolbar(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// How much the command bar leaves out when the window is narrow. Everything left out is still in
+/// a tooltip, the right-click menu or on a key.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd, Debug)]
+enum Bar {
+    #[default]
+    Full,
+    /// Details and Split without their names.
+    ShortRight,
+    /// Only icons.
+    Icons,
+    /// Also without Cut, Copy, Paste, Rename and Delete.
+    Few,
+    /// Also without Share and the two commands of the split pane.
+    Least,
+}
+
+/// One drawing pass for each version of the command bar.
+pub const BAR_VERSIONS: std::num::NonZeroUsize = std::num::NonZeroUsize::new(Bar::ALL.len()).unwrap();
+
+impl Bar {
+    const ALL: [Bar; 5] = [Bar::Full, Bar::ShortRight, Bar::Icons, Bar::Few, Bar::Least];
+
+    /// The fullest one that fits in `room`, given the widths known so far. An unknown one is worth
+    /// a try: drawing it tells its width.
+    fn fitting(needs: &[Option<f32>; Bar::ALL.len()], room: f32) -> Bar {
+        let fits = |n: &Option<f32>| n.is_none_or(|n| n <= room);
+        needs.iter().position(fits).map_or(Bar::Least, |i| Bar::ALL[i])
+    }
+}
+
 /// The command bar under the address bar, as in Windows 11: New, clipboard and file commands,
 /// Sort, View, "See more", and the Details pane switch on the right.
 pub fn command_bar(app: &mut App, ui: &mut Ui) {
@@ -610,58 +640,87 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
             let virt = app.in_virtual_place();
             let in_bin = app.in_recycle_bin();
             let has_sel = !app.selected.is_empty();
+            let in_gallery = classify(&app.cur) == explorer_core::Place::Gallery;
+            let filters = (!app.filter.trim().is_empty() || app.deep_search.is_some()).then(|| {
+                let n = app.search_filters.count();
+                if n > 0 { format!("Search options ({n})") } else { "Search options".to_string() }
+            });
+            // Read once: the View menu can open or close the pane while the bar is being drawn.
+            let split = app.split.is_some();
+            // The width each version of the bar needs, remembered for this set of buttons.
+            let room = ui.available_width();
+            let id = egui::Id::new(("command-bar", in_bin, in_gallery, split, filters.as_ref().map(String::len)));
+            let mut needs: [Option<f32>; Bar::ALL.len()] = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let bar = Bar::fitting(&needs, room);
+            let name = |s: &'static str| if bar < Bar::Icons { s } else { "" };
+            // A button that lost its name says it when pointed at.
+            let hint = |s: &'static str| if bar < Bar::Icons { "" } else { s };
             if in_bin {
-                if command_button(ui, Icon::RecycleBin, "Empty Recycle Bin", true, "").clicked() {
+                let (empty, restore) = ("Empty Recycle Bin", "Restore the selected items");
+                if command_button(ui, Icon::RecycleBin, name(empty), true, hint(empty)).clicked() {
                     app.empty_bin();
                 }
-                if command_button(ui, Icon::Restore, "Restore the selected items", has_sel, "").clicked() {
+                if command_button(ui, Icon::Restore, name(restore), has_sel, hint(restore)).clicked() {
                     app.restore_selection();
                 }
             } else {
                 ui.add_enabled_ui(!virt, |ui| {
-                    command_menu(ui, Icon::Add, "New", "Create a new item in the current location", |ui| {
+                    command_menu(ui, Icon::Add, name("New"), "Create a new item in the current location", |ui| {
                         new_menu(app, ui)
                     });
                 });
             }
             command_separator(ui);
             let files = has_sel && !in_bin;
-            if command_button(ui, Icon::Cut, "", files, "Cut (Ctrl+X)").clicked() {
-                app.copy_selection(true);
+            if bar < Bar::Few {
+                if command_button(ui, Icon::Cut, "", files, "Cut (Ctrl+X)").clicked() {
+                    app.copy_selection(true);
+                }
+                if command_button(ui, Icon::Copy, "", files, "Copy (Ctrl+C)").clicked() {
+                    app.copy_selection(false);
+                }
+                let paste = !virt && !in_bin && app.can_paste();
+                if command_button(ui, Icon::Paste, "", paste, "Paste (Ctrl+V)").clicked() {
+                    let c = app.cur.clone();
+                    app.paste_into(c);
+                }
+                if command_button(ui, Icon::Rename, "", has_sel && !virt, "Rename (F2)").clicked() {
+                    app.begin_rename();
+                }
+            } else {
+                // Buttons left out still count, so an open menu further on keeps its id.
+                ui.skip_ahead_auto_ids(4);
             }
-            if command_button(ui, Icon::Copy, "", files, "Copy (Ctrl+C)").clicked() {
-                app.copy_selection(false);
-            }
-            let paste = !virt && !in_bin && app.can_paste();
-            if command_button(ui, Icon::Paste, "", paste, "Paste (Ctrl+V)").clicked() {
-                let c = app.cur.clone();
-                app.paste_into(c);
-            }
-            if command_button(ui, Icon::Rename, "", has_sel && !virt, "Rename (F2)").clicked() {
-                app.begin_rename();
-            }
-            if command_button(ui, Icon::Share, "", !in_bin, "Share with a nearby device (LocalSend)").clicked() {
+            if bar == Bar::Least {
+                ui.skip_ahead_auto_ids(1);
+            } else if command_button(ui, Icon::Share, "", !in_bin, "Share with a nearby device (LocalSend)").clicked() {
                 app.nearby.queue = app.selected_paths();
                 app.nearby.open = true;
             }
-            if command_button(ui, Icon::Delete, "", has_sel, "Delete (Delete, Ctrl+D)").clicked() {
+            if bar >= Bar::Few {
+                ui.skip_ahead_auto_ids(1);
+            } else if command_button(ui, Icon::Delete, "", has_sel, "Delete (Delete, Ctrl+D)").clicked() {
                 app.delete_selection(false);
             }
-            if classify(&app.cur) == explorer_core::Place::Gallery {
-                command_menu(ui, Icon::Folder, "Collection", "Gallery collection folders", |ui| {
+            if in_gallery {
+                command_menu(ui, Icon::Folder, name("Collection"), "Gallery collection folders", |ui| {
                     collection_menu(app, ui);
                 });
             }
             command_separator(ui);
-            command_menu(ui, Icon::Sort, "Sort", "Sort and group the items", |ui| sort_menu(app, ui));
-            command_menu(ui, Icon::View, "View", "Layout and which items and panes to show", |ui| view_menu(app, ui));
-            if app.split.is_some() {
+            command_menu(ui, Icon::Sort, name("Sort"), "Sort and group the items", |ui| sort_menu(app, ui));
+            command_menu(ui, Icon::View, name("View"), "Layout and which items and panes to show", |ui| {
+                view_menu(app, ui)
+            });
+            if split && bar == Bar::Least {
+                ui.skip_ahead_auto_ids(3);
+            } else if split {
                 command_separator(ui);
                 let can = files && !virt && app.split_has_folder();
                 if command_button(
                     ui,
                     Icon::Copy,
-                    "Copy to pane",
+                    name("Copy to pane"),
                     can,
                     "Copy the selected items into the folder of the split pane (Ctrl+Alt+C)",
                 )
@@ -672,7 +731,7 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
                 if command_button(
                     ui,
                     Icon::Send,
-                    "Move to pane",
+                    name("Move to pane"),
                     can,
                     "Move the selected items into the folder of the split pane (Ctrl+Alt+M)",
                 )
@@ -681,39 +740,53 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
                     app.send_to_split(true);
                 }
             }
-            if !app.filter.trim().is_empty() || app.deep_search.is_some() {
-                let n = app.search_filters.count();
-                let label = if n > 0 { format!("Search options ({n})") } else { "Search options".to_string() };
-                command_menu(ui, Icon::Filter, &label, "Filter the search results", |ui| {
+            if let Some(label) = &filters {
+                let label = if bar < Bar::Icons { label } else { "" };
+                command_menu(ui, Icon::Filter, label, "Filter the search results", |ui| {
                     search_options_menu(app, ui);
                 });
             }
             command_separator(ui);
             ui_common::tool_menu(ui, Icon::More, "See more", |ui| more_menu(app, ui));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let left = ui.min_rect().width();
+            let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 use crate::pane::Pane;
                 let on = app.pane == Pane::Details;
                 let r = ui_common::view_toggle(
                     ui,
                     ui_common::ViewIcon::DetailsPane,
-                    "Details",
+                    if bar == Bar::Full { "Details" } else { "" },
                     on,
                     "Show the details pane (Alt+Shift+P)",
                 );
                 if r.clicked() {
                     app.toggle_pane(Pane::Details);
                 }
+                let end = r.rect.right();
                 let r = ui_common::view_toggle(
                     ui,
                     ui_common::ViewIcon::SplitView,
-                    "Split",
+                    if bar == Bar::Full { "Split" } else { "" },
                     app.split.is_some(),
                     "Show a second folder beside this one, to drag files between them (Ctrl+Shift+S)",
                 );
                 if r.clicked() {
                     app.toggle_split();
                 }
+                end - r.rect.left()
             });
+            let need = left + ui.spacing().item_spacing.x + right.inner;
+            // A button is 2 points wider while the pointer is on it; with that room set aside,
+            // pointing at one never changes the bar.
+            let need = needs[bar as usize].map_or(need + 2.0, |known| known.max(need));
+            needs[bar as usize] = Some(need);
+            ui.data_mut(|d| d.insert_temp(id, needs));
+            if need > room && bar != Bar::Least {
+                // Drawn too wide to learn its width: draw the next one instead, before anything is
+                // shown (`max_passes` leaves room to try them all).
+                ui.ctx().request_discard("command bar too wide");
+                ui.ctx().request_repaint();
+            }
         });
         ui.add_space(2.0);
     });
@@ -2846,5 +2919,25 @@ fn home_file_table(
                 ui.close();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bar;
+
+    #[test]
+    fn command_bar_drops_only_what_does_not_fit() {
+        let needs = [Some(680.0), Some(610.0), Some(520.0), Some(330.0), Some(250.0)];
+        assert_eq!(Bar::fitting(&needs, 900.0), Bar::Full);
+        assert_eq!(Bar::fitting(&needs, 680.0), Bar::Full);
+        assert_eq!(Bar::fitting(&needs, 679.0), Bar::ShortRight);
+        assert_eq!(Bar::fitting(&needs, 520.0), Bar::Icons);
+        assert_eq!(Bar::fitting(&needs, 400.0), Bar::Few);
+        // Too narrow for any of them: the shortest.
+        assert_eq!(Bar::fitting(&needs, 100.0), Bar::Least);
+        // Widths not known yet are tried in turn.
+        assert_eq!(Bar::fitting(&[None; 5], 100.0), Bar::Full);
+        assert_eq!(Bar::fitting(&[Some(680.0), None, None, None, None], 600.0), Bar::ShortRight);
     }
 }

@@ -400,6 +400,9 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, start: PathBuf, settings: settings::Settings) -> Self {
         let transparent = settings.transparency && ui_common::mica::is_supported();
         ui_common::setup_with_transparency(&cc.egui_ctx, settings.theme, transparent);
+        // A new set of command bar buttons in a narrow window is drawn up to once per version
+        // to learn the widths (`view::command_bar`); only the last pass is shown.
+        cc.egui_ctx.options_mut(|o| o.max_passes = view::BAR_VERSIONS);
         let (tx, rx) = channel();
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -2869,6 +2872,32 @@ impl eframe::App for App {
             });
             raw.events.push(egui::Event::PointerGone);
         }
+        // In a text box it stays a cut, as everywhere in Windows.
+        if cfg!(windows) && !ctx.text_edit_focused() {
+            restore_shift_delete(ctx.input(|i| i.modifiers), &mut raw.events);
+        }
+    }
+}
+
+/// On Windows egui reports Shift+Delete as Cut and leaves out the key press (the old shortcut of
+/// text boxes). In a file list it means "delete for good", so this puts the key press back.
+/// `held` is what was down before the first event; a real cut has Ctrl down, or no key at all.
+fn restore_shift_delete(mut held: egui::Modifiers, events: &mut [egui::Event]) {
+    for ev in events {
+        match ev {
+            egui::Event::ModifiersChanged(m) => held = *m,
+            egui::Event::WindowFocused(false) => held = egui::Modifiers::NONE,
+            egui::Event::Cut if held.shift && !held.command => {
+                *ev = egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false, // egui fills this in
+                    modifiers: held,
+                };
+            }
+            _ => {}
+        }
     }
 }
 
@@ -3454,7 +3483,39 @@ fn run(renderer: ui_common::Renderer) -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::ViewMode;
+    use super::{ViewMode, restore_shift_delete};
+    use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
+
+    #[test]
+    fn shift_delete_is_a_key_again_and_ctrl_x_stays_a_cut() {
+        const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let to = Event::ModifiersChanged;
+        // What the file list sees: (Shift+Delete, plain Delete, Cut).
+        let seen = |held: Modifiers, mut events: Vec<Event>| {
+            restore_shift_delete(held, &mut events);
+            let ctx = Context::default();
+            ctx.begin_pass(RawInput { events, ..Default::default() });
+            let seen = ctx.input_mut(|i| {
+                let nuke = i.consume_key(Modifiers::SHIFT, Key::Delete);
+                let delete = i.consume_key(Modifiers::NONE, Key::Delete);
+                (nuke, delete, i.events.contains(&Event::Cut))
+            });
+            ctx.end_pass().textures_delta.clear();
+            seen
+        };
+        let (nuke, cut) = ((true, false, false), (false, false, true));
+        // Shift held since an earlier frame, and the whole chord inside one slow frame.
+        assert_eq!(seen(Modifiers::SHIFT, vec![Event::Cut]), nuke);
+        assert_eq!(seen(Modifiers::NONE, vec![to(Modifiers::SHIFT), Event::Cut, to(Modifiers::NONE)]), nuke);
+        // Ctrl+X, also with Shift, and when Shift goes down only after it or went up before it.
+        assert_eq!(seen(CTRL, vec![Event::Cut]), cut);
+        assert_eq!(seen(CTRL | Modifiers::SHIFT, vec![Event::Cut]), cut);
+        assert_eq!(seen(CTRL, vec![Event::Cut, to(Modifiers::SHIFT)]), cut);
+        assert_eq!(seen(Modifiers::SHIFT, vec![to(CTRL), Event::Cut, to(Modifiers::NONE)]), cut);
+        // The Cut key of some keyboards; Shift was released while another window had the focus.
+        assert_eq!(seen(Modifiers::NONE, vec![Event::Cut]), cut);
+        assert_eq!(seen(Modifiers::SHIFT, vec![Event::WindowFocused(false), Event::Cut]), cut);
+    }
 
     #[test]
     fn wheel_steps_views_and_clamps() {

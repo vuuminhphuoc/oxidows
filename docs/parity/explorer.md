@@ -119,7 +119,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Paste shortcut | ✅ | through the shell menu |
 | Rename (F2), selects name without extension | ✅ | |
 | Batch rename | ✅ | "name (1).ext", "name (2).ext"…; one Undo puts all back |
-| Delete to Recycle Bin, Shift+Delete permanently | ✅ | |
+| Delete to Recycle Bin, Shift+Delete permanently | ✅ | Windows asks before a permanent delete |
 | Native progress, conflict and Undo dialogs | ✅ | `SHFileOperationW` |
 | Fast copy, recycle and permanent delete of many files | ✅ | beyond Windows' own Explorer: from 32 files up, several threads copy and delete at once and a folder goes to the Recycle Bin as one rename (`crates/explorer-sys/src/fastops.rs`). Only where nothing needs asking: local NTFS drives (copies: solid state ones), no name taken, no links or cloud files, room in the bin. Everything else, and any file that fails, goes to `SHFileOperationW`. Windows' progress window with pause and cancel; same Undo. Can be turned off in Folder Options > View |
 | Undo / Redo (Ctrl+Z / Ctrl+Y) inside the app | ✅ | rename, new folder, copy, move, delete to Recycle Bin |
