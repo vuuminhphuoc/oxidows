@@ -5,7 +5,10 @@
 
 fn main() {
     #[cfg(windows)]
-    windows_only::run();
+    {
+        windows_only::run();
+        windows_only::file_ops().expect("file operations");
+    }
 }
 
 #[cfg(windows)]
@@ -134,5 +137,86 @@ mod windows_only {
             let _ = writeln!(f, "{table}");
         }
         assert!(worst < SORT_BUDGET, "sorting {FILES} entries took {worst:?}, over the {SORT_BUDGET:?} budget");
+    }
+
+    /// A folder tree like a small source checkout: 5,000 files of 1 to 16 KB in 200 folders.
+    fn make_tree(root: &std::path::Path) -> std::io::Result<(usize, usize)> {
+        let mut r = Lcg(7);
+        let (mut files, mut bytes) = (0, 0);
+        for d in 0..200 {
+            let dir = root.join(format!("pkg{}", d / 20)).join(format!("mod{d}"));
+            std::fs::create_dir_all(&dir)?;
+            for f in 0..25 {
+                let len = 1024 + (r.next() % (15 * 1024)) as usize;
+                let text: Vec<u8> = (0..len).map(|_| b'a' + (r.next() % 26) as u8).collect();
+                std::fs::write(dir.join(format!("file{f}.rs")), text)?;
+                files += 1;
+                bytes += len;
+            }
+        }
+        Ok((files, bytes))
+    }
+
+    /// Copy, Recycle Bin and permanent delete: the quick way next to Windows' engine, both without
+    /// windows, on the same files. Median of three, taking turns.
+    pub fn file_ops() -> std::io::Result<()> {
+        use explorer_sys::fast_windows::{Rules, describe, run_quietly};
+        use explorer_sys::{FileOp, file_op_silent};
+        let base = std::fs::canonicalize(std::env::temp_dir())?.join(format!("oxi-bench-{}", std::process::id()));
+        let base = std::path::PathBuf::from(base.to_string_lossy().trim_start_matches(r"\\?\"));
+        std::fs::create_dir_all(&base)?;
+        println!("{}", describe(&base.to_string_lossy()[..3]));
+        let src = base.join("tree");
+        let (files, bytes) = make_tree(&src)?;
+        let rules = Rules { solid_state_only: false, ..Rules::default() };
+        let quick = |op, from: &std::path::Path, to: Option<&std::path::Path>| {
+            let t = Instant::now();
+            let left = run_quietly(op, &[from.to_path_buf()], to, &rules).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+            assert!(left.files_left.is_empty() && left.dirs_left.is_empty(), "{left:?}");
+            t.elapsed()
+        };
+        let shell = |op, from: &std::path::Path, to: Option<&std::path::Path>| {
+            let t = Instant::now();
+            assert!(file_op_silent(op, &[from.to_path_buf()], to).unwrap());
+            t.elapsed()
+        };
+        let mut times: [[Vec<Duration>; 2]; 3] = Default::default();
+        for round in 0..3 {
+            for (who, engine) in [&quick as &dyn Fn(_, &std::path::Path, _) -> Duration, &shell].into_iter().enumerate()
+            {
+                for (k, op) in [FileOp::Recycle, FileOp::Delete].into_iter().enumerate() {
+                    let to = base.join(format!("{round}-{who}-{k}"));
+                    std::fs::create_dir(&to)?;
+                    times[0][who].push(engine(FileOp::Copy, &src, Some(&to)));
+                    times[k + 1][who].push(engine(op, &to.join("tree"), None));
+                    assert!(!to.join("tree").exists());
+                }
+            }
+        }
+        let median = |v: &mut Vec<Duration>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        let mut table = format!(
+            "### {files} files, {:.0} MB: quick way vs Windows' engine\n\n| Task | oxidows | Windows | Speed-up |\n\
+             | --- | --- | --- | --- |\n",
+            bytes as f64 / 1e6
+        );
+        for (task, [ours, theirs]) in ["Copy", "To the Recycle Bin", "Delete for good"].into_iter().zip(&mut times) {
+            let (o, w) = (median(ours), median(theirs));
+            table.push_str(&format!(
+                "| {task} | {} | {} | {:.1}x |\n",
+                ms(o),
+                ms(w),
+                w.as_secs_f64() / o.as_secs_f64().max(1e-9)
+            ));
+        }
+        println!("{table}");
+        if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY")
+            && let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path)
+        {
+            let _ = writeln!(f, "{table}");
+        }
+        std::fs::remove_dir_all(&base)
     }
 }

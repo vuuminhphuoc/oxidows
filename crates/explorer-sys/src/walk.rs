@@ -10,7 +10,20 @@ use crate::Entry;
 /// (rel_dir relative to root, "" for root itself; entries as list_dir gives them). Links/junctions are not
 /// entered (no loops), unreadable folders are skipped (as Explorer). Returns when done or `cancel` is set.
 pub fn walk_parallel(root: &Path, threads: usize, cancel: &AtomicBool, visit: &(dyn Fn(&Path, Vec<Entry>) + Sync)) {
-    let pool = (Mutex::new((VecDeque::from([PathBuf::new()]), 0usize)), Condvar::new());
+    walk_from(root, vec![PathBuf::new()], threads, cancel, visit, &|_, _| {});
+}
+
+/// [`walk_parallel`] starting at several folders below `root`, and telling `failed` about each folder that could not be
+/// read to its end (`visit` gets what was read), for callers that must not miss anything.
+pub(crate) fn walk_from(
+    root: &Path,
+    start: Vec<PathBuf>,
+    threads: usize,
+    cancel: &AtomicBool,
+    visit: &(dyn Fn(&Path, Vec<Entry>) + Sync),
+    failed: &(dyn Fn(&Path, std::io::Error) + Sync),
+) {
+    let pool = (Mutex::new((VecDeque::from(start), 0usize)), Condvar::new());
     let (lock, cvar) = &pool;
 
     std::thread::scope(|s| {
@@ -48,7 +61,7 @@ pub fn walk_parallel(root: &Path, threads: usize, cancel: &AtomicBool, visit: &(
                     let mut all_entries = Vec::new();
                     let mut subfolders = Vec::new();
 
-                    let _ = crate::list_dir(&abs_dir, cancel, &mut |batch| {
+                    let read = crate::list_dir(&abs_dir, cancel, &mut |batch| {
                         for e in batch {
                             if e.is_dir && !e.link {
                                 subfolders.push(rel_dir.join(&e.name));
@@ -58,6 +71,9 @@ pub fn walk_parallel(root: &Path, threads: usize, cancel: &AtomicBool, visit: &(
                     });
 
                     if !cancel.load(Ordering::Relaxed) {
+                        if let Err(e) = read {
+                            failed(&rel_dir, e);
+                        }
                         visit(&rel_dir, all_entries);
                     }
 

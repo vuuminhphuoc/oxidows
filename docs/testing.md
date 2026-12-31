@@ -10,7 +10,8 @@ replay it against the port, bench, then gate).
 | --- | --- | --- |
 | Parity with Windows | `crates/explorer-sys/tests/oracle.rs` | the portable name order (vs `StrCmpLogicalW`), the Size column (vs `StrFormatKBSizeW`), short sizes like "1.50 KB" (vs `StrFormatByteSizeW`) or file time text (vs `FileTimeToSystemTime`) differs; also the comparer the app installs |
 | Divergence report | same file, `divergence_report` | never; prints where the portable name order still differs (punctuation, non-ASCII names) |
-| Bench vs Windows | `crates/explorer-sys/benches/vs_windows.rs` | sorting 100k entries takes over 5 s; the table is in the job summary |
+| Fast copy, recycle, delete | `crates/explorer-sys/tests/fast.rs`, unit tests in `fastops.rs` | a tree copied the quick way differs from Windows' copy (attributes, dates, streams), Windows can't list or restore a folder recycled the quick way, a file is written over, or a file in use, a link or a special folder is not left alone |
+| Bench vs Windows | `crates/explorer-sys/benches/vs_windows.rs` | sorting 100k entries takes over 5 s; also times copying and deleting 5,000 files against Windows' engine; the tables are in the job summary and log |
 | Gate: format, lints | `cargo fmt --check`, `cargo clippy -D warnings` | any warning |
 | Gate: no panics in logic | `#![deny(clippy::unwrap_used, clippy::expect_used)]` in `explorer-core` and `taskmgr-core` (tests exempt) | an `unwrap()` or `expect()` in library code |
 | Gate: no unsafe in logic | `#![forbid(unsafe_code)]` in the same two crates | any `unsafe` |
