@@ -660,6 +660,9 @@ fn confirm_delete(owner: isize, names: &[String], files: &str, size: Option<u64>
     r == IDYES
 }
 
+/// CLSID_ProgressDialog.
+const PROGRESS_DIALOG: windows::core::GUID = windows::core::GUID::from_u128(0xF8383852_FCD3_11D1_A6B9_006097DF5BD4);
+
 /// Windows' own copy window (time left, speed graph, pause, cancel), shown once an operation has
 /// taken a moment.
 pub struct ProgressWindow {
@@ -694,7 +697,7 @@ impl ProgressWindow {
         use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
         use windows::Win32::UI::Shell::{
             IOperationsProgressDialog, IShellItem, OPPROGDLG_ENABLEPAUSE, OPPROGDLG_NOMULTIDAYESTIMATES,
-            ProgressDialog, SPACTION_COPYING, SPACTION_DELETING, SPACTION_RECYCLING,
+            SPACTION_COPYING, SPACTION_DELETING, SPACTION_RECYCLING,
         };
         com_init();
         let action = match self.op {
@@ -704,7 +707,7 @@ impl ProgressWindow {
         };
         let flags = OPPROGDLG_ENABLEPAUSE.0 as u32 | OPPROGDLG_NOMULTIDAYESTIMATES.0 as u32;
         // SAFETY: COM is set up on this thread, which also makes every later call.
-        let d: IOperationsProgressDialog = unsafe { CoCreateInstance(&ProgressDialog, None, CLSCTX_INPROC_SERVER)? };
+        let d: IOperationsProgressDialog = unsafe { CoCreateInstance(&PROGRESS_DIALOG, None, CLSCTX_INPROC_SERVER)? };
         unsafe {
             d.StartProgressDialog(HWND(self.owner as *mut _), flags)?;
             d.SetOperation(action)?;
@@ -725,7 +728,7 @@ impl ProgressWindow {
             self.failed = self.open().is_err();
         }
         let Some(d) = &self.dialog else { return Flow::Go };
-        use windows::Win32::UI::Shell::{PDOPS_CANCELLED, PDOPS_PAUSED, PDOPS_STOPPED};
+        use windows::Win32::UI::Shell::PropertiesSystem::{PDOPS_CANCELLED, PDOPS_PAUSED, PDOPS_STOPPED};
         // Small files cost time each, big ones by their bytes: count both.
         let points = |items: u64, bytes: u64| items * 65_536 + bytes;
         // SAFETY: on the thread that made the dialog.
