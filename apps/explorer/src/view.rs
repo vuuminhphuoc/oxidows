@@ -1501,6 +1501,8 @@ pub enum Action {
     Pin(PathBuf, bool),
     TerminalAt(PathBuf),
     Share,
+    /// Which apps have the selected items open.
+    InUse,
 }
 
 pub fn file_list(app: &mut App, ui: &mut Ui) {
@@ -2192,6 +2194,10 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
         }
         Some(Action::Copy(cut)) => app.copy_selection(cut),
         Some(Action::Paste(dest)) => app.paste_into(dest),
+        Some(Action::InUse) => {
+            let paths = app.selected_paths();
+            app.dialog = Some(Dialog::InUse(crate::in_use::InUseDialog::new(paths, ui.ctx())));
+        }
         Some(Action::CopyPath) => app.copy_as_path(ui.ctx()),
         Some(Action::QuickLook) => app.toggle_quick(),
         Some(Action::Rename) => app.begin_rename(),
@@ -2367,6 +2373,11 @@ pub fn dialog(app: &mut App, ui: &mut Ui) {
                 let items = std::mem::take(items);
                 app.purge_items(&items);
             } else if !no && !modal.should_close() {
+                app.dialog = Some(d);
+            }
+        }
+        Dialog::InUse(window) => {
+            if window.show(ui) {
                 app.dialog = Some(d);
             }
         }

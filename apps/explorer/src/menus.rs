@@ -128,6 +128,12 @@ pub fn item(ui: &mut Ui, info: &ItemInfo, action: &mut Option<Action>) {
         ui.close();
     }
 
+    // Windows only: which apps have it open
+    if info.shell && ui_common::menu_item(ui, Icon::Info, "What is using this?", None).clicked() {
+        *action = Some(Action::InUse);
+        ui.close();
+    }
+
     // (7) Properties
     if ui_common::menu_item(ui, Icon::Properties, "Properties", Some("Alt+Enter")).clicked() {
         *action = Some(Action::Properties(info.path.clone()));

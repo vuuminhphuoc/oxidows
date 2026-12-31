@@ -46,6 +46,8 @@ pub mod fastops;
 mod walk;
 pub use walk::walk_parallel;
 #[cfg(windows)]
+mod in_use;
+#[cfg(windows)]
 mod preview;
 #[cfg(windows)]
 mod props;
@@ -63,6 +65,41 @@ mod thumbs;
 mod wifi_direct;
 #[cfg(windows)]
 pub use preview::PreviewHost;
+
+/// An app that has a file open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUser {
+    pub pid: u32,
+    /// Its name as Windows tells it ("Notepad").
+    pub name: String,
+    /// For a Windows service, the service's short name.
+    pub service: Option<String>,
+}
+
+/// What [`in_use`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InUse {
+    pub users: Vec<FileUser>,
+    /// How many files were asked about.
+    pub files: usize,
+    /// The folder holds more files than [`MAX_IN_USE_FILES`]; the rest were not asked about.
+    pub partial: bool,
+}
+
+/// [`in_use`] asks about at most this many files.
+pub const MAX_IN_USE_FILES: usize = 5000;
+
+/// Which apps have `paths` open (for a folder: any file in it). Changes nothing. Blocking, so
+/// not for the UI thread; `cancel` stops it early.
+pub fn in_use(paths: &[PathBuf], cancel: &AtomicBool) -> io::Result<InUse> {
+    #[cfg(windows)]
+    return in_use::in_use(paths, cancel);
+    #[cfg(not(windows))]
+    {
+        let _ = (paths, cancel);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "only Windows can tell"))
+    }
+}
 
 /// Whether files with extension `ext` ("docx") have a registered preview handler.
 pub fn has_preview_handler(ext: &str) -> bool {
