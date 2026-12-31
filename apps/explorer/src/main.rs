@@ -1742,6 +1742,7 @@ impl App {
     }
 
     fn submit_address(&mut self, text: &str) {
+        let typed = text;
         let t = text.trim().trim_matches('"');
         if t.is_empty() {
             return;
@@ -1793,9 +1794,29 @@ impl App {
             if let Err(e) = explorer_sys::open(&p) {
                 self.status = Some(format!("Could not open {}: {e}", p.display()));
             }
-        } else {
+        } else if !self.run_command(typed) {
             self.status = Some(format!("Can't find '{t}'. Check the spelling and try again."));
         }
+    }
+
+    /// "cmd", "powershell" or "code ." in the address bar runs in the folder on screen, as in
+    /// Explorer. `false` if there is no such program.
+    fn run_command(&mut self, text: &str) -> bool {
+        if classify(&self.cur) != Place::Local {
+            return false;
+        }
+        let Some((name, args)) = explorer_core::split_command(text) else { return false };
+        // Not `exists()`: it follows links, and Store apps' links (wt.exe) can't be followed.
+        let there = |p: &str| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
+        let path = std::env::var("PATH").unwrap_or_default();
+        let Some(exe) = explorer_core::find_program(name, &path, there) else { return false };
+        // Windows Terminal starts in its own folder unless told otherwise.
+        let is_wt = args.is_empty() && exe.to_ascii_lowercase().ends_with("\\wt.exe");
+        let args = if is_wt { "-d ." } else { args };
+        if let Err(e) = explorer_sys::run_in(Path::new(&exe), args, &self.cur) {
+            self.status = Some(format!("Could not start {name}: {e}"));
+        }
+        true
     }
 
     /// Goes into a folder (a phone's too) or opens a file.

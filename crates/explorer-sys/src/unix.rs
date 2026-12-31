@@ -94,6 +94,10 @@ pub fn properties(_path: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Properties is only available on Windows"))
 }
 
+pub fn run_in(_exe: &Path, _args: &str, _dir: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Only available on Windows"))
+}
+
 pub fn open_terminal(_dir: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "Only available on Windows"))
 }

@@ -331,6 +331,10 @@ pub fn properties(path: &Path) -> io::Result<()> {
     if unsafe { ShellExecuteExW(&mut info) } != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+pub fn run_in(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
+    shell_execute("open", &exe.to_string_lossy(), (!args.is_empty()).then_some(args), Some(dir))
+}
+
 pub fn open_terminal(dir: &Path) -> io::Result<()> {
     let d = dir.to_string_lossy();
     // Windows Terminal ignores the working directory argument; it wants -d. Quote, and keep a
