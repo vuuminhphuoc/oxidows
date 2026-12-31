@@ -347,7 +347,8 @@ pub fn process_row_menu(
     });
 }
 
-fn process_menu(
+/// What that menu holds; the Connections page adds to it.
+pub fn process_menu(
     ui: &mut Ui,
     status: &Status,
     rows: &[ProcessRow],
@@ -447,6 +448,10 @@ fn process_menu(
     ui.separator();
     if !on_details && ui.button("Go to details").clicked() {
         status.goto_details(p.pid);
+        ui.close();
+    }
+    if ui.button("Show connections").clicked() {
+        status.goto_connections(p.pid);
         ui.close();
     }
     if p.name.eq_ignore_ascii_case("svchost.exe") && ui.button("Go to service(s)").clicked() {

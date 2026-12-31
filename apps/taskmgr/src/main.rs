@@ -4,6 +4,7 @@
 
 mod columns;
 mod commands;
+mod connections;
 mod details;
 mod dialogs;
 mod fps;
@@ -50,14 +51,16 @@ type Sorts = (
     SortBy<users::Col>,
     SortBy<details::Col>,
     SortBy<services::Col>,
+    SortBy<connections::Col>,
     SortBy<timeline::Col>,
 );
 
 /// Shared with the sampler thread. 0 = paused.
 static INTERVAL_MS: AtomicU64 = AtomicU64::new(1000);
-/// The sampler reads services / sessions only while their tab is open.
+/// The sampler reads services, sessions and connections only while their tab is open.
 static WANT_SERVICES: AtomicBool = AtomicBool::new(false);
 static WANT_SESSIONS: AtomicBool = AtomicBool::new(false);
+static WANT_CONNECTIONS: AtomicBool = AtomicBool::new(false);
 /// Started by the run-as-administrator task: the window must take the foreground itself.
 static FOCUS_ON_START: AtomicBool = AtomicBool::new(false);
 /// The command line of the start that handed over to the task (it can't pass one on).
@@ -78,11 +81,12 @@ enum Tab {
     Users,
     Details,
     Services,
+    Connections,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 9] = [
+    const ALL: [Tab; 10] = [
         Tab::Processes,
         Tab::Performance,
         Tab::AppHistory,
@@ -91,6 +95,7 @@ impl Tab {
         Tab::Users,
         Tab::Details,
         Tab::Services,
+        Tab::Connections,
         Tab::Settings,
     ];
 
@@ -104,6 +109,7 @@ impl Tab {
             Tab::Users => "Users",
             Tab::Details => "Details",
             Tab::Services => "Services",
+            Tab::Connections => "Connections",
             Tab::Settings => "Settings",
         }
     }
@@ -119,6 +125,7 @@ impl Tab {
             Tab::Users => Icon::Users,
             Tab::Details => Icon::Details,
             Tab::Services => Icon::Services,
+            Tab::Connections => Icon::Network,
             Tab::Settings => Icon::Settings,
         }
     }
@@ -180,6 +187,7 @@ pub struct Status {
     dialog: Arc<Mutex<Option<Dialog>>>,
     goto_details: Arc<Mutex<Option<u32>>>,
     goto_services: Arc<Mutex<Option<u32>>>,
+    goto_connections: Arc<Mutex<Option<u32>>>,
     /// "Switch to" brought another window forward ("Minimize on use" acts on it).
     used: Arc<AtomicBool>,
 }
@@ -231,6 +239,11 @@ impl Status {
             *m = Some(pid);
         }
     }
+    pub fn goto_connections(&self, pid: u32) {
+        if let Ok(mut m) = self.goto_connections.lock() {
+            *m = Some(pid);
+        }
+    }
     pub fn goto_details(&self, pid: u32) {
         if let Ok(mut m) = self.goto_details.lock() {
             *m = Some(pid);
@@ -252,6 +265,7 @@ struct App {
     timeline: timeline::State,
     details: details::State,
     services: services::State,
+    connections: connections::State,
     startup: startup::State,
     users: users::State,
     /// Program icons, shared by Processes, Details and Users.
@@ -301,6 +315,7 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
                 let extras = Extras {
                     services: WANT_SERVICES.load(Ordering::Relaxed),
                     sessions: WANT_SESSIONS.load(Ordering::Relaxed),
+                    connections: WANT_CONNECTIONS.load(Ordering::Relaxed),
                 };
                 let t0 = Instant::now();
                 let msg = collector
@@ -309,6 +324,7 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
                         let mut snap = sampler.update(raw);
                         snap.services = extra.services.map(Arc::new);
                         snap.sessions = extra.sessions.map(Arc::new);
+                        snap.connections = extra.connections.map(Arc::new);
                         if fps::WANT.load(Ordering::Relaxed) {
                             let status = taskmgr_sys::fps::start();
                             snap.fps = Arc::new(fps.update(status, &taskmgr_sys::fps::read(), &snap.processes));
@@ -426,6 +442,7 @@ impl App {
         let tab = Tab::initial(&settings.default_tab);
         WANT_SERVICES.store(tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(tab == Tab::Users, Ordering::Relaxed);
+        WANT_CONNECTIONS.store(tab == Tab::Connections, Ordering::Relaxed);
         let (tx, rx) = channel();
         spawn_sampler(cc.egui_ctx.clone(), tx);
         let status = Status::default();
@@ -434,7 +451,7 @@ impl App {
             rx,
             snapshot: Arc::default(),
             error: None,
-            search: String::new(),
+            search: std::env::var("OXI_TASKMGR_SEARCH").unwrap_or_default(),
             tab,
             elevated: taskmgr_sys::is_elevated(),
             processes: processes::State::new(
@@ -469,6 +486,12 @@ impl App {
                 status.clone(),
                 cc.egui_ctx.clone(),
                 SortBy::parse(&settings.sort_services, services::Col::from_key),
+            ),
+            connections: connections::State::new(
+                status.clone(),
+                icons.clone(),
+                SortBy::parse(&settings.sort_connections, connections::Col::from_key),
+                settings.confirm_efficiency_mode,
             ),
             startup: startup::State::new(
                 status.clone(),
@@ -511,6 +534,7 @@ impl App {
             self.users.sort,
             self.details.sort,
             self.services.sort,
+            self.connections.sort,
             self.timeline.sort,
         )
     }
@@ -650,6 +674,7 @@ impl App {
             Tab::Users => self.users.commands(c, snap),
             Tab::Details => self.details.commands(c, snap),
             Tab::Services => self.services.commands(c, snap),
+            Tab::Connections => self.connections.commands(c, snap),
             Tab::Performance | Tab::Settings => {}
         }
         if c.button(ui_common::Icon::Add, "Run new task", true, "").clicked() {
@@ -663,7 +688,11 @@ impl App {
         });
         let before = self.search.clone();
         let width = ui.available_width().min(SEARCH_MAX);
-        let hint = if width < 200.0 { "Search" } else { "Name, publisher or PID" };
+        let hint = match self.tab {
+            _ if width < 200.0 => "Search",
+            Tab::Connections => "Name, port or address",
+            _ => "Name, publisher or PID",
+        };
         let p = ui_common::Palette::of(ui);
         let r = ui.add_sized(
             egui::vec2(width, 30.0),
@@ -675,7 +704,7 @@ impl App {
                 .vertical_align(egui::Align::Center)
                 .hint_text(hint),
         );
-        let r = r.on_hover_text("Type a name, publisher, or PID to search (Ctrl+F)");
+        let r = r.on_hover_text("Type a name, publisher, or PID to search (Ctrl+F), or :3000 to see who has port 3000");
         if focus_search {
             r.request_focus();
         }
@@ -688,6 +717,14 @@ impl App {
         }
         if self.search != before && matches!(self.tab, Tab::Performance | Tab::Settings) {
             self.tab = Tab::Processes;
+        }
+        // ":3000" asks for a port, whichever page is open.
+        if self.search != before
+            && self.tab != Tab::Connections
+            && taskmgr_core::connections::Search::port_only(&self.search).is_some()
+        {
+            self.tab = Tab::Connections;
+            self.connections.show_all_kinds();
         }
     }
 
@@ -910,9 +947,15 @@ impl eframe::App for App {
             self.search = pid.to_string();
             self.services.show_pid(pid);
         }
+        if let Some(pid) = self.status.goto_connections.lock().ok().and_then(|mut g| g.take()) {
+            self.tab = Tab::Connections;
+            self.search = format!("pid:{pid}");
+            self.connections.show_all_kinds();
+        }
         dialogs::show(ui.ctx(), &self.status, &snap.processes);
         WANT_SERVICES.store(self.tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(self.tab == Tab::Users, Ordering::Relaxed);
+        WANT_CONNECTIONS.store(self.tab == Tab::Connections, Ordering::Relaxed);
         if self.tab != Tab::Timeline {
             self.timeline.leave();
         }
@@ -955,6 +998,7 @@ impl eframe::App for App {
             s.sort_users = self.users.sort.to_text(users::Col::key);
             s.sort_details = self.details.sort.to_text(details::Col::key);
             s.sort_services = self.services.sort.to_text(services::Col::key);
+            s.sort_connections = self.connections.sort.to_text(connections::Col::key);
             s.sort_timeline = self.timeline.sort.to_text(timeline::Col::key);
             self.save_settings();
         }
@@ -1021,6 +1065,10 @@ impl App {
                 self.services.filter = self.search.clone();
                 self.services.show(ui, snap);
             }
+            Tab::Connections => {
+                self.connections.filter = self.search.clone();
+                self.connections.show(ui, snap);
+            }
             Tab::Settings => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     let tabs: Vec<&str> = Tab::ALL.iter().filter(|t| **t != Tab::Settings).map(|t| t.label()).collect();
@@ -1044,6 +1092,7 @@ impl App {
                         self.performance.kernel = s.cpu_kernel;
                         self.processes.confirm_efficiency = s.confirm_efficiency_mode;
                         self.details.confirm_efficiency = s.confirm_efficiency_mode;
+                        self.connections.confirm_efficiency = s.confirm_efficiency_mode;
                         self.save_settings();
                     }
                     // As in Windows 11's Task Manager, About closes the Settings page.
@@ -1176,7 +1225,8 @@ fn run(renderer: ui_common::Renderer) -> eframe::Result {
             eframe::icon_data::from_png_bytes(ui_common::app_icon::TASKMGR_PNG).expect("embedded icon is a PNG"),
         ))
         .with_inner_size(window_size().unwrap_or([1000.0, 660.0]))
-        .with_min_inner_size([560.0, 360.0]);
+        // The lowest one still has room for every page of the navigation.
+        .with_min_inner_size([560.0, 394.0]);
     if transparent {
         viewport = viewport.with_transparent(true);
     }

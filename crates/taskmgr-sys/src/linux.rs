@@ -192,6 +192,10 @@ pub fn service_control(_name: &str, _action: ServiceAction) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "services are Windows-only"))
 }
 
+pub fn list_connections() -> io::Result<Vec<taskmgr_core::Connection>> {
+    Ok(Vec::new())
+}
+
 pub fn list_sessions() -> io::Result<Vec<Session>> {
     Ok(Vec::new())
 }
