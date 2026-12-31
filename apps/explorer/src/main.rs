@@ -5,6 +5,7 @@
 mod dnd;
 mod gallery;
 mod grid;
+mod in_use;
 mod menus;
 mod nearby;
 mod pane;
@@ -173,6 +174,7 @@ enum Dialog {
     MapDrive(MapDrive),
     ConfirmPurge(Vec<Entry>),
     AddGalleryFolder(String),
+    InUse(in_use::InUseDialog),
 }
 
 /// A name being edited in place in the file list (F2, New folder, New ▸ type), as Explorer
@@ -512,6 +514,10 @@ impl App {
             default_app: ui_common::default_app::DefaultApp::new(cfg!(windows).then(folder_handler)),
             split: None,
         };
+        // OXI_EXPLORER_IN_USE=<file> asks about it at start, for screenshots.
+        if let Some(path) = std::env::var_os("OXI_EXPLORER_IN_USE") {
+            app.dialog = Some(Dialog::InUse(in_use::InUseDialog::new(vec![path.into()], &app.ctx)));
+        }
         let s = app.persist.settings.clone();
         app.apply_settings(&s);
         let first = app.snapshot();

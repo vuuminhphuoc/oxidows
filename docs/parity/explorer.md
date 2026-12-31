@@ -128,6 +128,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Drag in from other programs (Explorer, browser, mail, chat…) | 🟡 | the window is its own OLE drop target (`crates/explorer-sys/src/drop_target.rs`) that hands the drag to the shell's drop target of the folder under the pointer: copy / move / shortcut by Ctrl, Shift, Alt or the right-button menu, the cursor, progress and conflict dialogs, zip folders, virtual files; folders and tree rows light up under the pointer. Checked end to end on the CI runner with real mouse input (`scripts/dnd-test.ps1`) |
 | Compress to ZIP / extract | ✅ | through the shell menu |
 | Properties dialog (Alt+Enter) | ✅ | the shell's own |
+| "What is using this?" on an item's menu: the apps that have it, or a file in it, open | ✅ | not in Explorer, which only names the app after an operation failed; asks Restart Manager, does not find an app that only has the folder as its current directory |
 | Open in Terminal | ✅ | Windows Terminal, else cmd |
 | Shell context menu (all handlers: 7-Zip, Git, Send to, …) | ✅ | `IContextMenu3`, Shift for extended verbs; background menu (New ▸, Paste, …) too |
 | Create shortcut | ✅ | through the shell menu |

@@ -18,6 +18,7 @@ A fast Windows File Explorer written in Rust, with every feature of the Windows 
   Cut / Copy / Paste through the real Windows clipboard, Copy as path, Rename and batch rename,
   Recycle Bin or permanent delete with the native progress and conflict dialogs, Undo / Redo,
   drag and drop in, between and out of the window, Properties, Open in Terminal.
+- **What is using this?** on an item's menu lists the apps that have it, or a file in it, open
 - **Search**: filter as you type, Enter searches subfolders through the Windows Search index
   (file contents, `kind:`, `date:`), with its own walk where the index is missing.
 - **Places**: Recycle Bin (restore, empty), Home with recent files, Libraries, Gallery, OneDrive
@@ -60,5 +61,5 @@ cargo build --release -p oxi-explorer --target x86_64-pc-windows-gnu   # cross f
 ```
 
 `oxi-explorer.exe <folder>` opens that folder. `OXI_EXPLORER_TIMING=1` prints how long the first listing took,
-`OXI_EXPLORER_NEARBY=1` opens the Nearby sharing window at start.
+`OXI_EXPLORER_NEARBY=1` opens the Nearby sharing window at start, `OXI_EXPLORER_IN_USE=<file>` asks which apps have that file open.
 `cargo run -p oxi-share --example peer -- "Name" [files]` runs a stand-in LocalSend device for testing.
