@@ -4,10 +4,11 @@ use egui::{RichText, Ui};
 use std::collections::{HashMap, HashSet};
 
 use taskmgr_core::{Snapshot, StartupItem, format_bytes, startup_impact};
-use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
+use ui_common::{SortBy, cmp_text};
 
 use crate::Status;
 use crate::columns::{self, Fixed, TableColumn};
+use crate::commands::Commands;
 use crate::table::{self, Width};
 
 /// The columns, in order; any of them sorts the list.
@@ -74,6 +75,10 @@ impl TableColumn for Col {
             Col::Command => "Command",
             Col::Location => "Registered in",
         }
+    }
+
+    fn right(self) -> bool {
+        matches!(self, Col::Cpu | Col::Disk)
     }
 }
 
@@ -195,7 +200,7 @@ impl State {
         }
     }
 
-    pub fn commands(&mut self, ui: &mut Ui, snap: &Snapshot) {
+    pub fn commands(&mut self, c: &mut Commands<'_>, snap: &Snapshot) {
         if self.measured.is_empty() || self.items.is_none() {
             self.measure(snap);
         }
@@ -205,10 +210,10 @@ impl State {
         let can_disable = sel.is_some_and(|s| s.enabled);
 
         for (icon, label, can, on) in [
-            (ui_common::Icon::Close, "Disable", can_disable, false),
             (ui_common::Icon::CheckMark, "Enable", can_enable, true),
+            (ui_common::Icon::Close, "Disable", can_disable, false),
         ] {
-            if ui_common::command_button(ui, icon, label, can, "").clicked()
+            if c.button(icon, label, can, "").clicked()
                 && let Some(i) = self.selected
             {
                 self.set_enabled(i, on);
@@ -281,11 +286,12 @@ impl State {
         }
         let cols = self.columns.clone();
         let widths = table::fill_last(cols.iter().map(|c| c.width()));
-        table::show(ui, "startup", &widths, scroll_to, |t| {
-            t.header(SORT_HEADER_HEIGHT, |mut h| {
+        table::show(ui, "startup", &widths, table::HEAD, scroll_to, |t| {
+            t.header(table::HEAD, |mut h| {
                 for &c in &cols {
                     h.col(|ui| {
-                        let resp = sort_header(ui, c.title(), self.sort.arrow(c));
+                        let (title, right, sorted) = (c.title(), c.right(), self.sort.arrow(c));
+                        let resp = table::Head { title, right, sorted, ..Default::default() }.show(ui);
                         if resp.clicked() {
                             clicked = Some(c);
                         }
@@ -294,7 +300,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(table::ROW_DENSE, view.len(), |mut row| {
+                body.rows(table::ROW, view.len(), |mut row| {
                     let i = view[row.index()];
                     let it = &items[i];
                     row.set_selected(self.selected == Some(i));
@@ -325,11 +331,11 @@ impl State {
                             }
                             Col::Cpu => {
                                 let c = cost[i];
-                                ui.label(c.map_or(String::new(), |(cpu, _)| format!("{} ms", cpu / 10_000)));
+                                table::right(ui, c.map_or(String::new(), |(cpu, _)| format!("{} ms", cpu / 10_000)));
                             }
                             Col::Disk => {
                                 let c = cost[i];
-                                ui.label(c.map_or(String::new(), |(_, io)| format_bytes(io as f64)));
+                                table::right(ui, c.map_or(String::new(), |(_, io)| format_bytes(io as f64)));
                             }
                             Col::Command => {
                                 ui.label(&it.command).on_hover_text(&it.command);
