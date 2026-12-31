@@ -103,7 +103,13 @@ pub struct Settings {
     /// Task Manager remembers both checkboxes.
     pub cpu_logical: bool,
     pub cpu_kernel: bool,
+    /// Record the timeline while Task Manager is open.
+    pub timeline: bool,
+    /// Days of it to keep, one of [`TIMELINE_DAYS`].
+    pub timeline_days: u32,
 }
+
+pub const TIMELINE_DAYS: [u32; 3] = [7, 30, 90];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -134,6 +140,8 @@ impl Default for Settings {
             sort_services: String::new(),
             cpu_logical: false,
             cpu_kernel: false,
+            timeline: false,
+            timeline_days: 30,
         }
     }
 }
@@ -185,6 +193,10 @@ impl Settings {
                 "cpu_logical" => s.cpu_logical = v == "true",
                 "cpu_kernel" => s.cpu_kernel = v == "true",
                 "run_as_admin" => s.run_as_admin = AdminMode::parse(v),
+                "timeline" => s.timeline = v == "open",
+                "timeline_days" => {
+                    s.timeline_days = v.parse().ok().filter(|d| TIMELINE_DAYS.contains(d)).unwrap_or(s.timeline_days);
+                }
                 _ => {}
             }
         }
@@ -213,6 +225,8 @@ impl Settings {
         );
         t.push_str(&format!("cpu_logical={}\ncpu_kernel={}\n", self.cpu_logical, self.cpu_kernel));
         t.push_str(&format!("transparency={}\n", self.transparency));
+        t.push_str(&format!("timeline={}\n", if self.timeline { "open" } else { "off" }));
+        t.push_str(&format!("timeline_days={}\n", self.timeline_days));
         for (k, v) in [
             ("sort_processes", &self.sort_processes),
             ("sort_history", &self.sort_history),
@@ -317,6 +331,10 @@ pub fn show(
         });
         ui.end_row();
 
+        ui.label("Timeline");
+        timeline(ui, s, status);
+        ui.end_row();
+
         ui.label("Run as administrator");
         if let Some(msg) = admin_mode(ui, s) {
             status.set(msg);
@@ -348,9 +366,76 @@ pub fn show(
     ui.add_space(12.0);
     if ui.button("Reset to defaults").clicked() {
         // Like the default app, this one changes Windows (a scheduled task): it stays as it is.
-        *s = Settings { run_as_admin: s.run_as_admin, ..Settings::default() };
+        // So do the timeline's settings: fewer days would delete history.
+        *s = Settings {
+            run_as_admin: s.run_as_admin,
+            timeline: s.timeline,
+            timeline_days: s.timeline_days,
+            ..Settings::default()
+        };
     }
     *s != before
+}
+
+/// Recording the timeline: on or off, how long to keep it, how much room it takes, and deleting it.
+fn timeline(ui: &mut Ui, s: &mut Settings, status: &Status) {
+    let hint = ui_common::Palette::of(ui).text_secondary;
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let label = |on| if on { "Record while Task Manager is open" } else { "Off" };
+            egui::ComboBox::from_id_salt("timeline").selected_text(label(s.timeline)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.timeline, false, label(false));
+                ui.selectable_value(&mut s.timeline, true, label(true));
+            });
+            egui::ComboBox::from_id_salt("timeline_days")
+                .selected_text(format!("Keep {} days", s.timeline_days))
+                .show_ui(ui, |ui| {
+                    for d in TIMELINE_DAYS {
+                        ui.selectable_value(&mut s.timeline_days, d, format!("Keep {d} days"));
+                    }
+                });
+        });
+        ui.label(
+            RichText::new(
+                "Saves which apps used the PC, minute by minute, on this PC only. With Hide when minimized on, it \
+                 goes on in the notification area.",
+            )
+            .color(hint),
+        );
+        if let crate::recorder::State::Failed(e) = crate::recorder::state() {
+            ui.colored_label(ui.visuals().error_fg_color, format!("Not recording: {e}"));
+        }
+        let Some(store) = crate::recorder::store() else { return };
+        // The folder's size, looked up every few seconds rather than every frame.
+        let id = egui::Id::new("timeline_size");
+        let now = ui.input(|i| i.time);
+        let size = match ui.data(|d| d.get_temp::<(f64, u64)>(id)) {
+            Some((at, n)) if now - at < 3.0 => n,
+            _ => {
+                let n = store.size();
+                ui.data_mut(|d| d.insert_temp(id, (now, n)));
+                n
+            }
+        };
+        if size == 0 {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(format!("{} used", taskmgr_core::format_bytes(size as f64)));
+            if ui.button("Open folder").clicked()
+                && let Err(e) = taskmgr_sys::run_new_task(&format!("\"{}\"", store.dir().display()), false)
+            {
+                status.set(format!("Could not open the folder: {e}"));
+            }
+            if ui.button("Delete history").clicked() {
+                ui.data_mut(|d| d.remove::<(f64, u64)>(id));
+                status.open(crate::Dialog::Confirm {
+                    text: "Delete everything the timeline has recorded? This cannot be undone.".into(),
+                    action: crate::ConfirmAction::DeleteTimeline,
+                });
+            }
+        });
+    });
 }
 
 /// A change of [`AdminMode`] that is adding or removing the task (it may be waiting on the UAC
@@ -452,6 +537,8 @@ mod tests {
             sort_services: "status:desc".into(),
             cpu_logical: true,
             cpu_kernel: true,
+            timeline: true,
+            timeline_days: 90,
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(Settings::parse("junk\ninterval_ms=abc"), Settings::default());

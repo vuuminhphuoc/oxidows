@@ -111,6 +111,7 @@ impl State {
                 && ui.button(ui_common::Icon::Shield.with("Run as administrator")).clicked()
                 && taskmgr_sys::restart_elevated().is_ok()
             {
+                crate::recorder::finish();
                 std::process::exit(0);
             }
         }
