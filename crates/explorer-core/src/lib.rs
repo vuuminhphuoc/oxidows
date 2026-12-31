@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+pub mod fastops;
 pub mod query;
 pub use query::{DateFilter, Kind, Query, SearchFilters, SizeFilter};
 

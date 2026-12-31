@@ -193,6 +193,8 @@ pub struct Settings {
     pub search_contents: bool,
     /// Transparency effects: Mica backdrop.
     pub transparency: bool,
+    /// Copy and delete many files with several threads where nothing needs asking.
+    pub fast_file_ops: bool,
 }
 /// Nearby sharing (LocalSend protocol).
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -247,6 +249,7 @@ impl Default for Settings {
             show_libraries: true,
             search_contents: false,
             transparency: false,
+            fast_file_ops: true,
         }
     }
 }
@@ -399,6 +402,7 @@ impl Settings {
                 "hotspot_pass" => s.share.hotspot_pass = v.to_string(),
                 "theme" => s.theme = Theme::parse(v),
                 "transparency" => s.transparency = flag(v),
+                "fast_file_ops" => s.fast_file_ops = v != "false",
                 "favorite" if !v.is_empty() => s.favorites.push(PathBuf::from(v)),
                 "favorites" if !v.is_empty() => {
                     for p in v.split(',') {
@@ -515,7 +519,7 @@ impl Settings {
             self.show_libraries,
             self.search_contents,
         ));
-        out.push_str(&format!("transparency={}\n", self.transparency));
+        out.push_str(&format!("transparency={}\nfast_file_ops={}\n", self.transparency, self.fast_file_ops));
         for p in &self.favorites {
             out.push_str(&format!("favorite={}\n", p.display()));
         }
@@ -737,6 +741,7 @@ impl App {
         s.item_checkboxes = self.item_checkboxes;
         s.compact = self.compact;
         s.prop_cols = self.prop_cols.clone();
+        explorer_sys::set_fast_file_ops(s.fast_file_ops);
 
         if self.persist.settings != self.persist.saved {
             let at = *self.persist.changed_at.get_or_insert_with(Instant::now);
@@ -773,6 +778,7 @@ mod tests {
             split: Some(PathBuf::from(r"D:\Work")),
             theme: Theme::Light,
             transparency: true,
+            fast_file_ops: false,
             folders: BTreeMap::new(),
             pinned: Vec::new(),
             show_protected: false,

@@ -3251,6 +3251,11 @@ impl App {
                                 "Expand to open folder in navigation pane",
                             );
                             ui.checkbox(&mut self.persist.settings.show_libraries, "Show libraries in navigation pane");
+                            ui.checkbox(&mut self.persist.settings.fast_file_ops, "Copy and delete many files faster")
+                                .on_hover_text(
+                                    "Works on several files at once on this PC's own drives. Turn off to use only \
+                                     Windows' own copying and deleting.",
+                                );
                         });
                         ui.add_space(8.0);
                         if ui.button("Restore defaults").clicked() {
@@ -3267,6 +3272,7 @@ impl App {
                             self.persist.settings.show_status_bar = true;
                             self.persist.settings.nav_expand_to_open = false;
                             self.persist.settings.show_libraries = true;
+                            self.persist.settings.fast_file_ops = true;
                             self.status = Some("View settings restored to defaults".into());
                         }
                     }

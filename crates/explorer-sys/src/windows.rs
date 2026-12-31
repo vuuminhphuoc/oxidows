@@ -41,12 +41,13 @@ use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::Shell::{
-    AssocQueryStringW, DragQueryFileW, ExtractIconExW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-    FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Desktop,
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
-    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW, SHFILEOPSTRUCTW,
-    SHFileOperationW, SHGFI_ADDOVERLAYS, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
-    SHGetFileInfoW, SHGetKnownFolderPath, SHLoadIndirectString, ShellExecuteExW, ShellExecuteW,
+    AssocQueryStringW, DragQueryFileW, ExtractIconExW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
+    FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT, FOF_WANTNUKEWARNING,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
+    FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW,
+    SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_ADDOVERLAYS, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX,
+    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath, SHLoadIndirectString, ShellExecuteExW,
+    ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyIcon, GetIconInfo, HICON, HWND_MESSAGE, ICONINFO, SW_HIDE, SW_SHOWNORMAL,
@@ -358,13 +359,24 @@ pub fn set_file_op_owner(hwnd: isize) {
     FILE_OP_OWNER.store(hwnd, Ordering::Relaxed);
 }
 
+pub(crate) fn file_op_owner() -> isize {
+    FILE_OP_OWNER.load(Ordering::Relaxed)
+}
+
 pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, interactive: bool) -> io::Result<bool> {
-    if sources.is_empty() {
-        return Ok(true);
+    if interactive && let Some(done) = crate::fast_windows::try_fast(op, sources, dest) {
+        return done;
     }
-    com_init();
-    let from = double_nul(sources);
-    let to = dest.map(|d| double_nul(&[d.to_path_buf()]));
+    shell_file_op(op, sources, dest, interactive)
+}
+
+/// Windows' own engine.
+pub(crate) fn shell_file_op(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    interactive: bool,
+) -> io::Result<bool> {
     let same_folder = dest.is_some_and(|d| sources.iter().all(|s| s.parent() == Some(d)));
     let (func, flags) = match op {
         // Pasting into the folder the files came from makes "name - Copy", as Explorer does.
@@ -377,10 +389,36 @@ pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, interactive
         FileOp::Recycle => (FO_DELETE, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING),
         FileOp::Delete => (FO_DELETE, 0),
     };
+    shell_op(func, flags, sources, dest.map(|d| [d.to_path_buf()]).as_ref().map(|d| &d[..]), interactive)
+}
+
+/// A permanent delete the user has already said yes to. Errors still show.
+pub(crate) fn shell_delete_confirmed(sources: &[PathBuf]) -> io::Result<bool> {
+    shell_op(FO_DELETE, FOF_NOCONFIRMATION, sources, None, true)
+}
+
+/// Copies each file to the full path at the same place in `to`.
+pub(crate) fn shell_copy_each(from: &[PathBuf], to: &[PathBuf]) -> io::Result<bool> {
+    shell_op(FO_COPY, FOF_ALLOWUNDO | FOF_MULTIDESTFILES, from, Some(to), true)
+}
+
+fn shell_op(
+    func: u32,
+    flags: u32,
+    sources: &[PathBuf],
+    dest: Option<&[PathBuf]>,
+    interactive: bool,
+) -> io::Result<bool> {
+    if sources.is_empty() {
+        return Ok(true);
+    }
+    com_init();
+    let from = double_nul(sources);
+    let to = dest.map(double_nul);
     let mut s: SHFILEOPSTRUCTW = unsafe { zeroed() };
     s.wFunc = func;
     if interactive {
-        s.hwnd = FILE_OP_OWNER.load(Ordering::Relaxed) as HWND;
+        s.hwnd = file_op_owner() as HWND;
     }
     s.pFrom = from.as_ptr();
     s.pTo = to.as_ref().map_or(null(), |t| t.as_ptr());
