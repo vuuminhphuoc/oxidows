@@ -9,6 +9,7 @@ use crate::{App, Msg};
 
 /// Records kept; older ones are dropped.
 const DEPTH: usize = 50;
+pub const WAIT: &str = "Wait until the running operation is done";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undoable {
@@ -136,8 +137,9 @@ impl App {
 
     /// After a command of Windows' own menu: most change files in ways this window can't take back.
     pub fn after_menu(&mut self, verb: &str) {
-        const HARMLESS: [&str; 11] = [
+        const HARMLESS: [&str; 12] = [
             "open",
+            "cut",
             "opennewwindow",
             "opennewprocess",
             "openas",
@@ -157,7 +159,7 @@ impl App {
     /// While an operation runs, its step isn't there yet: Ctrl+Z would take back an older one.
     fn wait_for_ops(&mut self) -> bool {
         if self.ops_running > 0 {
-            self.status = Some("Wait until the running operation is done".into());
+            self.status = Some(WAIT.into());
         }
         self.ops_running > 0
     }
@@ -303,6 +305,8 @@ impl App {
             let rec = if r.is_ok() { record(op, &sources, dest.as_deref(), &pre) } else { None };
             let after = match op {
                 FileOp::Delete => After::Keep,
+                // Moved to where it is.
+                FileOp::Move if sources.iter().all(|p| p.parent() == dest.as_deref()) => After::Keep,
                 // Nothing left its place: nothing to take back. A folder may have been moved in part.
                 FileOp::Move | FileOp::Recycle if gone == missing && !sources.iter().any(|p| p.is_dir()) => After::Keep,
                 FileOp::Recycle if gone == missing && r.is_ok() => After::Keep,

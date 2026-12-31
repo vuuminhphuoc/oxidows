@@ -608,7 +608,8 @@ impl Entry {
         if self.is_dir {
             return String::new();
         }
-        let name = self.display();
+        // Search results may have their folder in front.
+        let name = self.display().rsplit(['\\', '/']).next().unwrap_or_default();
         match name.rfind('.') {
             Some(i) if i > 0 && i + 1 < name.len() => name[i + 1..].to_ascii_lowercase(),
             _ => String::new(),

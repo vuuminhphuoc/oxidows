@@ -1930,7 +1930,9 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
                         e.display()
                     } else {
                         let d = e.display();
-                        d.rfind('.').filter(|&i| i > 0).map_or(d, |i| &d[..i])
+                        // After the folder that search results have in front.
+                        let name = d.rfind(['\\', '/']).map_or(0, |i| i + 1);
+                        d.rfind('.').filter(|&i| i > name).map_or(d, |i| &d[..i])
                     };
                     let mut name_color = if dim { weak } else { text_color };
                     if cut {

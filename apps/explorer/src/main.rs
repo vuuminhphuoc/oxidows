@@ -1122,7 +1122,11 @@ impl App {
                         if e.name.starts_with(explorer_core::SHELL)
                             && let Some(l) = &e.label
                         {
-                            self.shell_labels.insert(PathBuf::from(&e.name), l.clone());
+                            let path = PathBuf::from(&e.name);
+                            // Search results in an archive have their folder in front.
+                            let in_archive = explorer_core::archive_of(&path).is_some();
+                            let name = l.rsplit('\\').next().filter(|_| in_archive).unwrap_or(l);
+                            self.shell_labels.insert(path, name.to_owned());
                         }
                     }
                     self.entries.extend(batch);
@@ -1237,7 +1241,9 @@ impl App {
                     self.after_op(after);
                     self.status = Some(match r {
                         // An undo/redo step: keep the "Undo …" message.
-                        Ok(true) if desc.is_empty() => self.status.take().unwrap_or_default(),
+                        Ok(true) if desc.is_empty() => {
+                            self.status.take().filter(|s| s != undo::WAIT).unwrap_or_default()
+                        }
                         Ok(true) => desc,
                         Ok(false) => "Cancelled".into(),
                         Err(e) => format!("Error: {e}"),
@@ -2128,6 +2134,10 @@ impl App {
     }
 
     fn shell_paste(&mut self, dest: PathBuf) {
+        if !explorer_sys::clipboard_has_data() {
+            self.status = Some("Nothing to paste".into());
+            return;
+        }
         self.run_shell_copy(
             "Pasted".into(),
             |after| after,
@@ -2735,7 +2745,16 @@ impl App {
                         self.open_entry(e);
                     } else {
                         for e in sel.iter().filter(|e| !e.is_dir) {
-                            self.open_entry(e);
+                            // Not `open_entry`: that goes into an archive, and the rest would be sought there.
+                            let path = self.child(&e.name);
+                            let r = if path.starts_with(explorer_core::SHELL) {
+                                explorer_sys::shell_open(self.hwnd, &path)
+                            } else {
+                                explorer_sys::open(&path)
+                            };
+                            if let Err(err) = r {
+                                self.status = Some(format!("Could not open {}: {err}", e.display()));
+                            }
                         }
                     }
                 }
@@ -2841,6 +2860,7 @@ impl eframe::App for App {
 
         // A drop from another program finished (the shell did the copy or move): show the result.
         if self.drop_host.as_ref().is_some_and(|h| h.take_dropped()) {
+            self.after_op(undo::After::Lost);
             self.refresh();
             self.refresh_split();
         }
