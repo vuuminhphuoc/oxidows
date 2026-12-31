@@ -63,7 +63,7 @@ pub fn in_use(paths: &[PathBuf], cancel: &AtomicBool) -> io::Result<InUse> {
         check(code)?;
         list.truncate(count as usize);
         out.users = list.iter().map(user).collect();
-        out.users.sort_by(|a, b| (a.name.to_lowercase(), a.pid).cmp(&(b.name.to_lowercase(), b.pid)));
+        out.users.sort_by_key(|u| (u.name.to_lowercase(), u.pid));
         return Ok(out);
     }
     Err(io::Error::other("the list of apps kept changing"))
