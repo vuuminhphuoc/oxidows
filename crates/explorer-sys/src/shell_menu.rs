@@ -97,7 +97,7 @@ fn parse(paths: &[PathBuf]) -> io::Result<Pidls> {
 /// first one's folder would then mean other files.
 fn same_folder(items: &[PathBuf]) -> bool {
     let up = |p: &PathBuf| {
-        explorer_core::shell_parsing(p).trim_end_matches('\\').rsplit_once('\\').map(|(d, _)| d.to_lowercase())
+        explorer_core::shell_parsing(p).trim_end_matches('\\').rsplit_once('\\').map(|(d, _)| d.to_owned())
     };
     items.windows(2).all(|w| up(&w[0]) == up(&w[1]))
 }
@@ -157,7 +157,10 @@ fn fill(cm: &IContextMenu, menu: HMENU, flags: u32, dir: &Path) -> io::Result<()
         } else {
             // Submenus (`u32::MAX`) go: what is in them isn't known until they open.
             (FIRST_ID..=LAST_ID).contains(&id)
-                && (id == default || KEEPS_ARCHIVE.contains(&verb_of(cm, (id - FIRST_ID) as usize).as_str()))
+                && match verb_of(cm, (id - FIRST_ID) as usize).as_str() {
+                    "" => id == default,
+                    verb => KEEPS_ARCHIVE.contains(&verb),
+                }
         };
         if keep {
             below = id == 0;
@@ -374,7 +377,10 @@ mod tests {
 
     #[test]
     fn items_of_several_folders_stay_themselves() {
-        let d = std::env::temp_dir().join(format!("oxi-menu-{}", std::process::id()));
+        // The long form: the shell answers with that, and the temp folder may be given as RUNNER~1.
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let d = PathBuf::from(temp.to_string_lossy().trim_start_matches(r"\\?\"));
+        let d = d.join(format!("oxi-menu-{}", std::process::id()));
         let files = [d.join("a").join("same.txt"), d.join("b").join("same.txt")];
         for f in &files {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();

@@ -1105,32 +1105,7 @@ impl App {
         } else {
             format!("{what} {} items", sources.len())
         };
-        self.ops_running += 1;
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        thread::Builder::new()
-            .name("file-op".into())
-            .spawn(move || {
-                let pre = undo::snapshot_targets(&sources, dest.as_deref());
-                let r = explorer_sys::file_op(op, &sources, dest.as_deref());
-                // Skip in the Replace dialog still reports success: say what actually happened.
-                let desc = if op == FileOp::Move && matches!(r, Ok(true)) {
-                    let moved = sources.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).count();
-                    if moved < sources.len() { dnd::moved_text(moved, sources.len()) } else { desc }
-                } else {
-                    desc
-                };
-                // Recorded even when cancelled part-way: whatever was done can be undone.
-                let rec = if r.is_ok() { undo::record(op, &sources, dest.as_deref(), &pre) } else { None };
-                let after = match op {
-                    // Nothing left its place (all skipped): nothing to take back.
-                    FileOp::Move if sources.iter().all(|p| std::fs::symlink_metadata(p).is_ok()) => undo::After::Keep,
-                    FileOp::Copy | FileOp::Move => undo::After::of(&r, rec),
-                    _ => rec.map_or(undo::After::Keep, undo::After::Undo),
-                };
-                let _ = tx.send(Msg::OpDone(desc, r, after));
-                ctx.request_repaint();
-            })
-            .expect("spawn file-op thread");
+        self.run_op_as(op, sources, dest, desc, |after| after);
     }
 
     fn drain(&mut self) {
@@ -2137,22 +2112,27 @@ impl App {
             .expect("spawn shell-op thread");
     }
 
-    /// A shell copy that fills in (item, the copy made), for Ctrl+Z.
+    /// A shell copy that fills in (item, the copy made), for Ctrl+Z; `with` as in `run_op_as`.
     fn run_shell_copy(
         &mut self,
         desc: String,
+        with: fn(undo::After) -> undo::After,
         f: impl FnOnce(isize, &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<bool> + Send + 'static,
     ) {
         self.run_shell_op(desc, move |hwnd| {
             let mut made = Vec::new();
             let r = f(hwnd, &mut made);
-            let after = undo::After::of(&r, (!made.is_empty()).then_some(undo::Undoable::Copied(made)));
-            (r, after)
+            let after = undo::After::of((!made.is_empty()).then_some(undo::Undoable::Copied(made)));
+            (r, with(after))
         });
     }
 
     fn shell_paste(&mut self, dest: PathBuf) {
-        self.run_shell_copy("Pasted".into(), move |hwnd, made| explorer_sys::shell_paste(hwnd, &dest, made));
+        self.run_shell_copy(
+            "Pasted".into(),
+            |after| after,
+            move |hwnd, made| explorer_sys::shell_paste(hwnd, &dest, made),
+        );
     }
 
     pub fn paste_into(&mut self, dest: PathBuf) {
@@ -2291,6 +2271,7 @@ impl App {
                 if !verb.is_empty() {
                     self.changed_at.get_or_insert_with(Instant::now);
                 }
+                self.after_menu(&verb);
             }
             Ok(explorer_sys::MenuOutcome::Dismissed) => {}
             Err(e) => self.status = Some(format!("Menu: {e}")),
@@ -2312,6 +2293,7 @@ impl App {
         }
         match explorer_sys::create_new(&self.cur, item) {
             Ok(path) => {
+                self.after_op(undo::After::Lost);
                 self.selected.clear();
                 self.pending_select = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 // A new shortcut opens Windows' Create Shortcut wizard, which names it.
@@ -2753,7 +2735,7 @@ impl App {
                         self.open_entry(e);
                     } else {
                         for e in sel.iter().filter(|e| !e.is_dir) {
-                            let _ = explorer_sys::open(&self.child(&e.name));
+                            self.open_entry(e);
                         }
                     }
                 }
@@ -3148,11 +3130,17 @@ fn search_archive(
             break;
         }
         let listed = explorer_sys::shell_list(&dir, cancel, &mut |batch| {
-            for e in batch {
+            for mut e in batch {
                 if e.is_dir {
                     folders.push_back(PathBuf::from(&e.name));
                 }
                 if q.matches(&e, offset) {
+                    // Shown with the folder it is in, as other results are.
+                    if let (Some(label), Ok(folder)) = (&mut e.label, dir.strip_prefix(root))
+                        && !folder.as_os_str().is_empty()
+                    {
+                        *label = folder.join(&*label).to_string_lossy().into_owned();
+                    }
                     out.push(e);
                 }
             }

@@ -370,7 +370,7 @@ pub fn shell_list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Ent
 /// Runs a shell item's default verb (opens an applet, a file on a phone…).
 pub fn shell_open(hwnd: isize, path: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    return shell_ns::open(hwnd, path);
+    return shell_ns::run(hwnd, path, None);
     #[cfg(not(windows))]
     {
         let _ = (hwnd, path);
@@ -679,6 +679,10 @@ pub fn open(path: &Path) -> io::Result<()> {
 
 /// The shell's Properties dialog for a file or folder.
 pub fn properties(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if path.starts_with(explorer_core::SHELL) {
+        return shell_ns::run(0, path, Some("properties"));
+    }
     imp::properties(path)
 }
 

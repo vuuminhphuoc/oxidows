@@ -12,6 +12,7 @@ use explorer_core::RECYCLE_BIN;
 use explorer_sys::FileOp;
 
 use crate::App;
+use crate::undo::After;
 
 /// Trace for the end-to-end drag and drop test (`OXI_DND_DEBUG=1`).
 pub fn dbg_log(args: std::fmt::Arguments) {
@@ -177,15 +178,25 @@ impl App {
                     moved = gone();
                 }
                 self.status = Some(moved_text(moved, sources.len()));
+                self.after_op(After::Lost);
             }
-            Ok(explorer_sys::DropResult::Copied) => self.status = Some(format!("Copied {} items", sources.len())),
-            Ok(explorer_sys::DropResult::Linked) => self.status = Some("Created shortcuts".into()),
+            Ok(explorer_sys::DropResult::Copied) => {
+                self.status = Some(format!("Copied {} items", sources.len()));
+                self.after_op(After::Lost);
+            }
+            Ok(explorer_sys::DropResult::Linked) => {
+                self.status = Some("Created shortcuts".into());
+                self.after_op(After::Lost);
+            }
             Ok(explorer_sys::DropResult::None) => {
                 // The shell's menu ("Move here") reports no effect even when it did the work, and a
                 // Skip or a cancelled menu leaves the files: look at the disk instead of keeping a
                 // message from an earlier action.
                 let gone = sources.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).count();
                 self.status = (gone > 0).then(|| moved_text(gone, sources.len()));
+                if gone > 0 {
+                    self.after_op(After::Lost);
+                }
             }
             Err(e) => self.status = Some(format!("Drop: {e}")),
         }
@@ -208,7 +219,11 @@ impl App {
         }
         let (sources, target) = (sources.to_vec(), target.to_path_buf());
         let desc = format!("Copied {} item(s)", sources.len());
-        self.run_shell_copy(desc, move |hwnd, made| explorer_sys::shell_copy(hwnd, &sources, &target, made));
+        self.run_shell_copy(
+            desc,
+            |after| after,
+            move |hwnd, made| explorer_sys::shell_copy(hwnd, &sources, &target, made),
+        );
         true
     }
 
@@ -289,7 +304,10 @@ impl App {
             let outcome = explorer_sys::drag_out(self.hwnd, &paths);
             dbg_log(format_args!("drag_out returned {outcome:?}"));
             match outcome {
-                Ok(explorer_sys::DropResult::Moved) => self.status = Some(format!("Moved {} items", paths.len())),
+                Ok(explorer_sys::DropResult::Moved) => {
+                    self.status = Some(format!("Moved {} items", paths.len()));
+                    self.after_op(After::Lost);
+                }
                 Ok(_) => {}
                 Err(e) => self.status = Some(format!("Drag: {e}")),
             }

@@ -366,11 +366,13 @@ pub fn list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Entry>)) 
 
 /// Runs the item's default verb, as a double-click in Explorer (a Control Panel applet, a
 /// photo on a phone, which the shell copies to a temporary file first).
-pub fn open(hwnd: isize, path: &Path) -> io::Result<()> {
+pub fn run(hwnd: isize, path: &Path, verb: Option<&str>) -> io::Result<()> {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let id = pidl(path)?;
+    let verb = verb.map(wide);
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.lpVerb = verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_INVOKEIDLIST;
     info.hwnd = hwnd as _;

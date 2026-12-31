@@ -176,17 +176,15 @@ pub fn install(h: isize) -> bool {
         if SetWindowSubclass(h, Some(subclass), SUBCLASS_ID, 0) == 0 {
             return false;
         }
-        if !add(h, 0.0, NAME) {
-            RemoveWindowSubclass(h, Some(subclass), SUBCLASS_ID);
-            return false;
-        }
         let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
         let msg = RegisterWindowMessageW(name.as_ptr());
         // Explorer has fewer rights than this app run as administrator: let its message in.
         ChangeWindowMessageFilterEx(h, msg, MSGFLT_ALLOW, null_mut());
         TASKBAR_CREATED.store(msg, Ordering::Relaxed);
     }
-    HWND_V.store(h as usize, Ordering::Relaxed);
+    HWND_V.store(h as usize, Ordering::SeqCst);
+    // Without a taskbar (Windows Explorer isn't running) it comes with the taskbar.
+    add(h, 0.0, NAME);
     true
 }
 
@@ -206,6 +204,10 @@ pub fn update(cpu_pct: f32, tip: &str) {
             // Windows Explorer was restarted, or is just being.
             DestroyIcon(d.hIcon);
             add(h, cpu_pct, tip);
+            if HWND_V.load(Ordering::SeqCst) == 0 {
+                // `remove` ran meanwhile: don't leave a dead icon.
+                Shell_NotifyIconW(NIM_DELETE, &d);
+            }
             return;
         }
         let old = ICON.swap(d.hIcon as usize, Ordering::Relaxed);
@@ -229,6 +231,8 @@ pub fn remove() {
     if h.is_null() {
         return;
     }
+    // First, so that `update` on another thread doesn't put the icon back.
+    HWND_V.store(0, Ordering::SeqCst);
     let d = data(h);
     // SAFETY: removing our own icon and subclass.
     unsafe {
@@ -239,5 +243,4 @@ pub fn remove() {
             DestroyIcon(old as HICON);
         }
     }
-    HWND_V.store(0, Ordering::Relaxed);
 }
