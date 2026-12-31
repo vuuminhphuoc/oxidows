@@ -5,6 +5,7 @@
 mod dnd;
 mod gallery;
 mod grid;
+mod home;
 mod in_use;
 mod menus;
 mod nearby;
@@ -230,6 +231,8 @@ struct ViewKey {
     ascending: bool,
     show_hidden: bool,
     group: (explorer_core::GroupBy, bool),
+    /// On the Home page: whether its Recent files are shown.
+    recent_shown: Option<bool>,
 }
 
 struct App {
@@ -313,6 +316,8 @@ struct App {
     cursor: Option<usize>,
     anchor: Option<usize>,
     scroll_to: Option<usize>,
+    /// The recent files on the screen, while the Home page is open.
+    home_seen: home::Seen,
     /// Select this name once it shows up (new folder, folder we came up from).
     pending_select: Option<String>,
     /// Start renaming `pending_select` once it is selected (a new file from New ▸).
@@ -465,6 +470,7 @@ impl App {
             cursor: None,
             anchor: None,
             scroll_to: None,
+            home_seen: home::Seen::default(),
             pending_select: None,
             pending_rename: false,
             renaming: None,
@@ -1857,6 +1863,7 @@ impl App {
             ascending: self.ascending,
             show_hidden: self.show_hidden && !self.show_protected,
             group: (self.group_by, self.group_ascending),
+            recent_shown: self.on_home_page().then(|| self.recent_shown()),
         };
         if self.view_key.as_ref() == Some(&key) {
             return;
@@ -1918,6 +1925,13 @@ impl App {
             now,
             self.utc_offset,
         );
+        if let Some(shown) = key.recent_shown {
+            self.view = home::view(self.entries.len(), shown);
+            self.groups.clear();
+            if !shown {
+                self.selected.clear();
+            }
+        }
         self.view_key = Some(key);
         if let Some(name) = self.pending_select.clone()
             && let Some(pos) = self.view.iter().position(|&i| self.entries[i].name == name)
@@ -1932,6 +1946,30 @@ impl App {
         // Keep the cursor on the same item after a re-sort or refresh.
         self.cursor =
             self.cursor.and_then(|_| self.view.iter().position(|&i| self.selected.contains(&self.entries[i].name)));
+    }
+
+    /// The Home page itself, not a search started from it.
+    fn on_home_page(&self) -> bool {
+        self.cur.as_os_str() == explorer_core::HOME && self.filter.trim().is_empty() && self.deep_search.is_none()
+    }
+
+    /// Whether the Home page draws its Recent files.
+    fn recent_shown(&self) -> bool {
+        let s = &self.persist.settings;
+        s.privacy_recent_files && !s.home_collapsed.contains("recent")
+    }
+
+    /// What "Select all" covers: everything listed. On the Home page only what is on the screen,
+    /// because its files come from many folders and the rest may be out of sight below.
+    fn selectable(&self) -> impl Iterator<Item = &String> {
+        let home = self.on_home_page();
+        let rows = self.view.iter().enumerate();
+        rows.filter(move |(pos, _)| !home || self.home_seen.has(self.version, *pos))
+            .map(move |(_, &i)| &self.entries[i].name)
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.selectable().cloned().collect();
     }
 
     fn entry_at(&self, pos: usize) -> Option<&Entry> {
@@ -2342,8 +2380,7 @@ impl App {
     }
 
     pub fn invert_selection(&mut self) {
-        self.selected =
-            self.view.iter().map(|&i| &self.entries[i].name).filter(|n| !self.selected.contains(*n)).cloned().collect();
+        self.selected = self.selectable().filter(|n| !self.selected.contains(*n)).cloned().collect();
     }
 
     /// Ctrl+N: another window on the same folder.
@@ -2549,6 +2586,7 @@ impl App {
         // Space opens and closes quick look, unless it is part of a name being typed ("my d…").
         let typing = !self.type_ahead.0.is_empty() && self.type_ahead.1.elapsed() < TYPE_AHEAD;
         let mut space = false;
+        let on_home = self.on_home_page();
         ui.input_mut(|i| {
             if !typing && !popup_open {
                 space = i.consume_key(Modifiers::NONE, Key::Space);
@@ -2556,7 +2594,7 @@ impl App {
             let shift = i.modifiers.shift;
             // In the icon views the arrows follow the grid (Left/Right too); in Details they
             // move up and down the list.
-            let grid = self.grid_nav.as_ref().filter(|_| self.view_mode != ViewMode::Details);
+            let grid = self.grid_nav.as_ref().filter(|_| self.view_mode != ViewMode::Details && !on_home);
             for key in [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown] {
                 if !i.key_pressed(key) || n == 0 || i.modifiers.alt {
                     continue;
@@ -2671,9 +2709,7 @@ impl App {
                 "rename" => self.begin_rename(),
                 "delete" => self.delete_selection(false),
                 "nuke" => self.delete_selection(true),
-                "all" => {
-                    self.selected = self.view.iter().map(|&i| self.entries[i].name.clone()).collect();
-                }
+                "all" => self.select_all(),
                 "newwin" => self.new_window(),
                 "undo" => self.undo(),
                 "redo" => self.redo(),

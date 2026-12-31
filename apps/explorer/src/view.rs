@@ -285,7 +285,7 @@ fn more_menu(app: &mut App, ui: &mut Ui) {
         ui.close();
     }
     if menu_item(ui, Icon::SelectAll, "Select all", Some("Ctrl+A")).clicked() {
-        app.selected = app.view.iter().map(|&i| app.entries[i].name.clone()).collect();
+        app.select_all();
         ui.close();
     }
     if menu_item(ui, Icon::SelectNone, "Select none", None).clicked() {
@@ -1655,8 +1655,7 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
         bg.context_menu(|ui| crate::menus::background(app, ui, &mut action));
     }
 
-    let on_home_page =
-        app.cur.as_os_str() == explorer_core::HOME && app.filter.trim().is_empty() && app.deep_search.is_none();
+    let on_home_page = app.on_home_page();
     if app.view.is_empty() && !app.loading && !on_home_page {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
@@ -2793,6 +2792,9 @@ fn home_file_table(
     is_favorites_section: bool,
 ) {
     let row_h = 24.0;
+    // Only Recent is in `app.view`, row for row, and can be selected.
+    let mut seen = crate::home::Seen::none_of(app.version);
+    let go_to = app.cursor.filter(|_| !is_favorites_section && app.scroll_to.take() == app.cursor);
 
     // Header
     ui.horizontal(|ui| {
@@ -2814,14 +2816,26 @@ fn home_file_table(
     ui.add_space(2.0);
 
     // Rows
-    for e in items {
+    for (pos, e) in items.iter().enumerate() {
         let (row_rect, resp) =
             ui.allocate_exact_size(egui::vec2(ui.available_width() - 16.0, row_h), Sense::click_and_drag());
         if resp.drag_started() {
             app.drag_paths(vec![PathBuf::from(&e.name)]);
         }
         let hover = resp.hovered();
-        if hover {
+        if !is_favorites_section {
+            // Whole rows only: half a name at the edge can't be read.
+            let screen = ui.clip_rect().y_range();
+            if screen.contains(row_rect.top()) && screen.contains(row_rect.bottom()) {
+                seen.add(pos);
+            }
+            if go_to == Some(pos) {
+                ui.scroll_to_rect(row_rect, None);
+            }
+        }
+        if !is_favorites_section && app.selected.contains(&e.name) {
+            ui.painter().rect_filled(row_rect, 3.0, ui.visuals().selection.bg_fill);
+        } else if hover {
             ui.painter().rect_filled(row_rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
         }
 
@@ -2888,6 +2902,8 @@ fn home_file_table(
             }
         } else if resp.double_clicked() {
             *action = Some(Action::OpenPath(path.clone()));
+        } else if resp.clicked() && !is_favorites_section {
+            *action = Some(Action::Click(pos, ui.input(|i| i.modifiers)));
         }
 
         // Context menu
@@ -2919,6 +2935,9 @@ fn home_file_table(
                 ui.close();
             }
         });
+    }
+    if !is_favorites_section {
+        app.home_seen = seen;
     }
 }
 
