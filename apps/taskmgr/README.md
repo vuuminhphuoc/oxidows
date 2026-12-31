@@ -31,7 +31,7 @@ A fast Windows Task Manager written in Rust, with every page of the Windows 11 o
 | --- | --- |
 | `crates/taskmgr-sys` | Reads the OS. Windows: one `NtQuerySystemInformation(SystemProcessInformation)` call for every process (no `OpenProcess` per process), `GetSystemTimes` + per-core NT counters, `GlobalMemoryStatusEx`, `GetIfTable2`, PDH for disk and GPU, DXGI / DXCore / D3DKMT for GPU and NPU details, ETW for per-process network, the ESE API for SRUM, SCM for services. Linux `/proc` reader is for development only. All `unsafe` lives here. |
 | `crates/taskmgr-core` | Platform-independent math: CPU % from deltas, bytes/s, PID-reuse safety, 60-point history rings, sort/filter. Unit-tested. |
-| `apps/taskmgr` | egui app. A sampler thread sends an `Arc<Snapshot>` per tick; the UI repaints only when data arrives or on input. Process table is virtualised (only visible rows are laid out). |
+| `apps/taskmgr` | egui app. A sampler thread hands over an `Arc<Snapshot>` per tick; the UI repaints only when data arrives or on input, and not at all while the window can't be seen (minimized, covered by other windows, on another virtual desktop, behind the lock screen); sampling, the timeline and the tray icon go on. Process table is virtualised (only visible rows are laid out). |
 
 ## Build
 
