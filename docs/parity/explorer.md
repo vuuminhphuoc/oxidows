@@ -20,7 +20,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Navigation pane: OneDrive and Linux (`\\wsl.localhost`) | 🟡 | Windows only; OneDrive env dedup/naming unit-tested; Linux shown when `wsl.exe` exists without startup enumeration; live GUI not yet verified |
 | Pin / unpin to Quick access | ✅ | own list, mirrors the shell's Pin to Quick access verb |
 | This PC page (drives as tiles) | ✅ | known folders and drives with free space; Up from a drive root |
-| Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, drag tab out) | ✅ | new/close/switch, middle-click; drag along the bar reorders, drag away opens the tab in a new window |
+| Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+T, drag tab out) | ✅ | new/close/switch, middle-click; Ctrl+Shift+T reopens the last closed tabs with their history (as browsers do); drag along the bar reorders, drag away opens the tab in a new window |
 | Tab menu: Duplicate, Move to new window, Close other tabs, Close tabs to the right | ✅ | right-click on any tab |
 | Open in new window (Ctrl+N) | ✅ | |
 | Command-line argument opens a folder | ✅ | `oxi-explorer.exe <folder>` |
