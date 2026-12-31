@@ -10,7 +10,6 @@ use egui::{
     Align2, Color32, FontFamily, FontId, Mesh, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui,
     pos2, vec2,
 };
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::timeline::view::{self, Answer, AppUse, Busy, Gap, Query};
 use taskmgr_core::timeline::{AppDef, AppMinute, DAY, Level, Metric, SysMinute, clock, day_label, demo, relative_day};
 use taskmgr_core::{format_bits_per_sec, format_bytes};
@@ -18,6 +17,7 @@ use taskmgr_sys::timeline::{Store, Writer, full_path, local_offset};
 use ui_common::{Palette, SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header, theme};
 
 use crate::recorder;
+use crate::table::{self, Width};
 
 /// Points of every app's trend line, at most one per minute.
 const TREND_POINTS: u32 = 120;
@@ -81,10 +81,10 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    fn table_width(self) -> Width {
         match self {
-            Col::Name => Column::remainder().at_least(self.width()).clip(true),
-            _ => Column::exact(self.width()),
+            Col::Name => Width::Fill(self.width()),
+            _ => Width::Exact(self.width()),
         }
     }
 
@@ -937,8 +937,6 @@ impl State {
             ui.available_width() - ui.spacing().scroll.allocated_width(),
             ui.spacing().item_spacing.x,
         );
-        // Text that can be selected takes the click, and the row would not get it.
-        ui.style_mut().interaction.selectable_labels = false;
         let others = self.filter.trim().is_empty() && self.answer.others.count > 0;
         let mem_total = self.rows.last().map_or(0.0, |m| m.mem_total_mb).max(1.0);
         let color = color_of(self.metric);
@@ -950,101 +948,101 @@ impl State {
             scroll_to = Some(i);
         }
         let mut sort = None;
-        let mut table = TableBuilder::new(ui)
-            .id_salt("timeline_apps")
-            .sense(Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for c in &cols {
-            table = table.column(c.column());
-        }
-        if let Some(i) = scroll_to {
-            table = table.scroll_to_row(i, None);
-        }
+        let widths: Vec<Width> = cols.iter().map(|c| c.table_width()).collect();
         let mut clicked = None;
         let peak_of = match self.metric {
             Metric::Network => Metric::Cpu,
             m => m,
         };
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
-                for &c in &cols {
-                    h.col(|ui| {
-                        let r = sort_header(ui, c.title(), self.sort.arrow(c));
-                        let r = match c {
-                            Col::Trend => {
-                                r.on_hover_text(format!("{} over the time in the chart", self.metric.label()))
-                            }
-                            Col::Peak => r.on_hover_text(format!("Highest {} in one sample", peak_of.label())),
-                            _ => r,
-                        };
-                        if r.clicked() && c != Col::Trend {
-                            sort = Some(c);
-                        }
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(24.0, apps.len() + usize::from(others), |mut row| {
-                    let app = apps.get(row.index());
-                    let used = app.map_or(&self.answer.others, |a| &a.used);
-                    row.set_selected(app.is_some_and(|a| self.app.as_ref() == Some(&*a.def)));
+        table::show(ui, "timeline", &widths, None, |mut t| {
+            if let Some(i) = scroll_to {
+                t = t.scroll_to_row(i, None);
+            }
+            t.resizable(false)
+                .header(SORT_HEADER_HEIGHT, |mut h| {
                     for &c in &cols {
-                        row.col(|ui| match c {
-                            Col::Name => match app {
-                                Some(a) => {
-                                    self.icons.show_path(ui, &full_path(&a.def.path));
-                                    app_name(ui, a, used.count);
+                        h.col(|ui| {
+                            let r = sort_header(ui, c.title(), self.sort.arrow(c));
+                            let r = match c {
+                                Col::Trend => {
+                                    r.on_hover_text(format!("{} over the time in the chart", self.metric.label()))
                                 }
-                                None => {
-                                    ui.add_space(crate::icons::SIZE + 10.0);
-                                    ui.label(RichText::new("Other apps").color(p.text_secondary))
-                                        .on_hover_text(format!("{} processes that used little", used.count));
-                                }
-                            },
-                            Col::Trend => {
-                                if let Some(a) = app {
-                                    sparkline(ui, &a.trend, color);
-                                }
+                                Col::Peak => r.on_hover_text(format!("Highest {} in one sample", peak_of.label())),
+                                _ => r,
+                            };
+                            if r.clicked() && c != Col::Trend {
+                                sort = Some(c);
                             }
-                            Col::Cpu => number(ui, percent(used.cpu.avg), used.cpu.avg / 100.0),
-                            Col::Peak if app.is_none() => {}
-                            Col::Peak => {
-                                let v = peak_of.of_app(used).peak;
-                                number(ui, app_text(peak_of, v), 0.0);
-                            }
-                            Col::Memory => {
-                                number(ui, app_text(Metric::Memory, used.mem_mb.avg), used.mem_mb.avg / mem_total * 4.0)
-                            }
-                            Col::Disk => {
-                                number(ui, app_text(Metric::Disk, used.disk.avg), used.disk.avg / (30.0 * MB as f32))
-                            }
-                            Col::Network => number(ui, app_text(Metric::Network, used.net), used.net * 8.0 / 50e6),
-                            Col::Gpu => number(ui, percent(used.gpu.avg), used.gpu.avg / 100.0),
                         });
                     }
-                    let resp = row.response();
-                    let Some(a) = app else { return };
-                    if resp.clicked() {
-                        clicked = Some((*a.def).clone());
-                    }
-                    resp.context_menu(|ui| {
-                        let path = full_path(&a.def.path);
-                        let known = !path.is_empty();
-                        if ui_common::MenuItem::new("Open file location").enabled(known).ui(ui).clicked() {
-                            if let Err(e) = taskmgr_sys::open_file_location(&path) {
-                                self.status.set(format!("Could not open the folder: {e}"));
-                            }
-                            ui.close();
+                })
+                .body(|body| {
+                    body.rows(table::ROW_TALL, apps.len() + usize::from(others), |mut row| {
+                        let app = apps.get(row.index());
+                        let used = app.map_or(&self.answer.others, |a| &a.used);
+                        row.set_selected(app.is_some_and(|a| self.app.as_ref() == Some(&*a.def)));
+                        for &c in &cols {
+                            row.col(|ui| match c {
+                                Col::Name => match app {
+                                    Some(a) => {
+                                        self.icons.show_path(ui, &full_path(&a.def.path));
+                                        app_name(ui, a, used.count);
+                                    }
+                                    None => {
+                                        ui.add_space(crate::icons::SIZE + 10.0);
+                                        ui.label(RichText::new("Other apps").color(p.text_secondary))
+                                            .on_hover_text(format!("{} processes that used little", used.count));
+                                    }
+                                },
+                                Col::Trend => {
+                                    if let Some(a) = app {
+                                        sparkline(ui, &a.trend, color);
+                                    }
+                                }
+                                Col::Cpu => number(ui, percent(used.cpu.avg), used.cpu.avg / 100.0),
+                                Col::Peak if app.is_none() => {}
+                                Col::Peak => {
+                                    let v = peak_of.of_app(used).peak;
+                                    number(ui, app_text(peak_of, v), 0.0);
+                                }
+                                Col::Memory => number(
+                                    ui,
+                                    app_text(Metric::Memory, used.mem_mb.avg),
+                                    used.mem_mb.avg / mem_total * 4.0,
+                                ),
+                                Col::Disk => number(
+                                    ui,
+                                    app_text(Metric::Disk, used.disk.avg),
+                                    used.disk.avg / (30.0 * MB as f32),
+                                ),
+                                Col::Network => number(ui, app_text(Metric::Network, used.net), used.net * 8.0 / 50e6),
+                                Col::Gpu => number(ui, percent(used.gpu.avg), used.gpu.avg / 100.0),
+                            });
                         }
-                        if ui_common::MenuItem::new("Search online").ui(ui).clicked() {
-                            if let Err(e) = taskmgr_sys::search_online(&a.def.name) {
-                                self.status.set(format!("Could not open the browser: {e}"));
-                            }
-                            ui.close();
+                        let resp = row.response();
+                        let Some(a) = app else { return };
+                        if resp.clicked() {
+                            clicked = Some((*a.def).clone());
                         }
+                        table::row_menu(&resp, (*a.def).clone(), |ui, app| {
+                            let path = full_path(&app.path);
+                            let known = !path.is_empty();
+                            if ui_common::MenuItem::new("Open file location").enabled(known).ui(ui).clicked() {
+                                if let Err(e) = taskmgr_sys::open_file_location(&path) {
+                                    self.status.set(format!("Could not open the folder: {e}"));
+                                }
+                                ui.close();
+                            }
+                            if ui_common::MenuItem::new("Search online").ui(ui).clicked() {
+                                if let Err(e) = taskmgr_sys::search_online(&app.name) {
+                                    self.status.set(format!("Could not open the browser: {e}"));
+                                }
+                                ui.close();
+                            }
+                        });
                     });
                 });
-            });
+        });
         if let Some(c) = sort {
             self.sort.click(c, c != Col::Name);
         }
@@ -1086,8 +1084,8 @@ impl State {
     }
 }
 
-/// Leaves out the columns a narrow window has no room for, the least needed first: the table has
-/// no sideways scrolling, so a column that doesn't fit can't be reached. `keep` always stays.
+/// Leaves out the columns a narrow window has no room for, the least needed first, so the table
+/// under the chart needs no sideways scrolling. `keep` always stays.
 fn fit_columns(cols: &mut Vec<Col>, keep: Col, room: f32, gap: f32) {
     let needed = |cols: &[Col]| cols.iter().map(|c| c.width() + gap).sum::<f32>() - gap;
     for c in [Col::Trend, Col::Peak, Col::Network, Col::Gpu] {
@@ -1249,11 +1247,8 @@ fn number(ui: &mut Ui, text: String, fraction: f32) {
     let p = Palette::of(ui);
     let zero = text.starts_with("0 ") || text == "0%";
     if !zero && fraction > 0.0 {
-        let base =
-            if ui.visuals().dark_mode { Color32::from_rgb(180, 120, 0) } else { Color32::from_rgb(255, 200, 40) };
-        let strength = (0.08 + fraction.clamp(0.0, 1.0) * 0.7).min(0.78);
         let r = ui.max_rect().expand2(ui.spacing().item_spacing * 0.5);
-        ui.painter().rect_filled(r, 0.0, base.gamma_multiply(strength));
+        ui.painter().rect_filled(r, 0.0, table::heat_color(ui.visuals().dark_mode, fraction));
     }
     let color = if zero { theme::mix(p.content, p.text_secondary, 0.5) } else { p.text };
     ui.label(RichText::new(text).color(color));

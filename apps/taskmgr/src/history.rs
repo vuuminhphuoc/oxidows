@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{AppHistory, AppUsage, format_bytes, format_ole_date};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
 use crate::details::format_cpu_time;
+use crate::table::{self, Width};
 
 enum Load {
     Idle,
@@ -60,13 +60,6 @@ impl Col {
             Col::Metered => "Metered network",
             Col::Upload => "Uploads",
             Col::Download => "Downloads",
-        }
-    }
-
-    fn column(self) -> Column {
-        match self {
-            Col::Name => Column::remainder().at_least(220.0).clip(true),
-            _ => Column::exact(110.0),
         }
     }
 }
@@ -311,22 +304,10 @@ impl State {
                     scroll_to = Some(new_i);
                 }
                 let cols = self.columns.clone();
-                let mut table = TableBuilder::new(ui)
-                    .resizable(true)
-                    .sense(egui::Sense::click())
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-                for (idx, &c) in cols.iter().enumerate() {
-                    table = table.column(if idx == 0 {
-                        Column::remainder().at_least(220.0).clip(true)
-                    } else {
-                        c.column()
-                    });
-                }
-                if let Some(i) = scroll_to {
-                    table = table.scroll_to_row(i, Some(egui::Align::Center));
-                }
-                table
-                    .header(SORT_HEADER_HEIGHT, |mut hd| {
+                let mut widths = vec![Width::Exact(110.0); cols.len()];
+                widths[0] = Width::Fill(220.0);
+                table::show(ui, "history", &widths, scroll_to, |t| {
+                    t.header(SORT_HEADER_HEIGHT, |mut hd| {
                         for &c in &cols {
                             hd.col(|ui| {
                                 let resp = sort_header(ui, c.title(), self.sort.arrow(c));
@@ -346,7 +327,7 @@ impl State {
                         }
                     })
                     .body(|body| {
-                        body.rows(22.0, apps.len(), |mut row| {
+                        body.rows(table::ROW, apps.len(), |mut row| {
                             let a = &apps[row.index()];
                             row.set_selected(self.selected.as_deref() == Some(a.name.as_str()));
                             for &c in &cols {
@@ -376,6 +357,7 @@ impl State {
                             }
                         });
                     });
+                });
                 if pick.is_some() {
                     self.selected = pick;
                 }

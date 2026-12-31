@@ -1,13 +1,13 @@
 //! Startup apps tab: Run keys and Startup folders; enable / disable like the built-in tool.
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use std::collections::{HashMap, HashSet};
 
 use taskmgr_core::{Snapshot, StartupItem, format_bytes, startup_impact};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
 use crate::Status;
+use crate::table::{self, Width};
 
 /// The columns, in order; any of them sorts the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,19 +79,19 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    fn width(self) -> Width {
         match self {
-            Col::Name => Column::initial(200.0).clip(true),
-            Col::Publisher => Column::initial(160.0).clip(true),
-            Col::Status => Column::exact(80.0),
-            Col::StartupType => Column::exact(90.0),
-            Col::Impact => Column::exact(100.0),
-            Col::RunningNow => Column::exact(90.0),
-            Col::DisabledTime => Column::initial(130.0).clip(true),
-            Col::Cpu => Column::exact(100.0),
-            Col::Disk => Column::exact(100.0),
-            Col::Command => Column::initial(300.0).clip(true),
-            Col::Location => Column::remainder().clip(true),
+            Col::Name => Width::Clip(200.0),
+            Col::Publisher => Width::Clip(160.0),
+            Col::Status => Width::Exact(80.0),
+            Col::StartupType => Width::Exact(90.0),
+            Col::Impact => Width::Exact(100.0),
+            Col::RunningNow => Width::Exact(90.0),
+            Col::DisabledTime => Width::Clip(130.0),
+            Col::Cpu => Width::Exact(100.0),
+            Col::Disk => Width::Exact(100.0),
+            Col::Command => Width::Clip(300.0),
+            Col::Location => Width::Fill(160.0),
         }
     }
 
@@ -297,18 +297,9 @@ impl State {
             scroll_to = Some(new_k);
         }
         let cols = self.columns.clone();
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (idx, &c) in cols.iter().enumerate() {
-            table = table.column(if idx + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
-        if let Some(pos) = scroll_to {
-            table = table.scroll_to_row(pos, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
+        table::show(ui, "startup", &widths, scroll_to, |t| {
+            t.header(SORT_HEADER_HEIGHT, |mut h| {
                 for &c in &cols {
                     h.col(|ui| {
                         let resp = sort_header(ui, c.title(), self.sort.arrow(c));
@@ -328,7 +319,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(20.0, view.len(), |mut row| {
+                body.rows(table::ROW_DENSE, view.len(), |mut row| {
                     let i = view[row.index()];
                     let it = &items[i];
                     row.set_selected(self.selected == Some(i));
@@ -377,7 +368,10 @@ impl State {
                     if resp.clicked() {
                         self.selected = Some(i);
                     }
-                    resp.context_menu(|ui| {
+                    table::row_menu(&resp, i, |ui, &i| {
+                        let Some(it) = items.get(i) else {
+                            return ui.close();
+                        };
                         let label = if it.enabled { "Disable" } else { "Enable" };
                         if ui.button(label).clicked() {
                             toggle = Some((i, !it.enabled));
@@ -399,6 +393,7 @@ impl State {
                     });
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, c.descending_first());
         }

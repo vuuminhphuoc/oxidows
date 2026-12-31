@@ -4,13 +4,13 @@
 use std::collections::HashSet;
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{
     ColumnTotals, ProcessRow, Snapshot, UserUsage, display_name, format_bits_per_sec, format_bytes, users_view,
 };
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, cmp_text, sort_header_total};
 
 use crate::icons::Icons;
+use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
 
 /// The columns, in order; any of them sorts the users, and the processes under an expanded user
@@ -84,19 +84,19 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    fn width(self) -> Width {
         match self {
-            Col::User => Column::initial(240.0).clip(true),
-            Col::Id => Column::exact(60.0),
-            Col::Session => Column::initial(90.0).clip(true),
-            Col::ClientName => Column::initial(110.0).clip(true),
-            Col::Status => Column::exact(100.0),
-            Col::Processes => Column::exact(80.0),
-            Col::Cpu => Column::exact(70.0),
-            Col::Memory => Column::exact(130.0),
-            Col::Disk => Column::exact(90.0),
-            Col::Network => Column::exact(90.0),
-            Col::Gpu => Column::exact(70.0),
+            Col::User => Width::Clip(240.0),
+            Col::Id => Width::Exact(60.0),
+            Col::Session => Width::Clip(90.0),
+            Col::ClientName => Width::Clip(110.0),
+            Col::Status => Width::Exact(100.0),
+            Col::Processes => Width::Exact(80.0),
+            Col::Cpu => Width::Exact(70.0),
+            Col::Memory => Width::Exact(130.0),
+            Col::Disk => Width::Exact(90.0),
+            Col::Network => Width::Exact(90.0),
+            Col::Gpu => Width::Exact(70.0),
         }
     }
 
@@ -319,18 +319,9 @@ impl State {
             scroll_to = Some(line_idx);
         }
         let cols = self.columns.clone();
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (idx, &c) in cols.iter().enumerate() {
-            table = table.column(if idx + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
-        if let Some(idx) = scroll_to {
-            table = table.scroll_to_row(idx, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
+        table::show(ui, "users", &widths, scroll_to, |t| {
+            t.header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
                 for &c in &cols {
                     let total = match c {
                         Col::Cpu => Some(totals.cpu),
@@ -359,7 +350,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(22.0, lines.len(), |mut row| match lines[row.index()] {
+                body.rows(table::ROW, lines.len(), |mut row| match lines[row.index()] {
                     Line::User(i) => {
                         let UserLine { u, disk, net, gpu, display_user } = &users[i];
                         let (disk, net, gpu) = (*disk, *net, *gpu);
@@ -444,6 +435,7 @@ impl State {
                     }
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, c.descending_first());
         }

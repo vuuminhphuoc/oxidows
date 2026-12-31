@@ -5,9 +5,9 @@ use std::cmp::Ordering;
 
 use crate::Status;
 use crate::icons::Icons;
-use crate::processes::{NET_HINT, end_task, process_menu};
+use crate::processes::{NET_HINT, end_task, process_row_menu};
+use crate::table::{self, Width};
 use egui::{RichText, Stroke, Ui, pos2};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{ProcessRow, Snapshot, format_bits_per_sec, format_bytes, priority_label};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, sort_header_drag};
 
@@ -211,19 +211,19 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    fn width(self) -> Width {
         match self {
-            Col::Name => Column::initial(170.0).clip(true),
+            Col::Name => Width::Clip(170.0),
             Col::User | Col::Description | Col::Publisher | Col::GpuEngine | Col::UacVirtualization => {
-                Column::initial(150.0).clip(true)
+                Width::Clip(150.0)
             }
-            Col::Path | Col::CommandLine => Column::initial(260.0).clip(true),
-            Col::Memory | Col::IoRead | Col::IoWrite | Col::Network | Col::CpuTime => Column::initial(90.0),
-            Col::Priority | Col::Status => Column::initial(90.0),
-            Col::PowerThrottling => Column::initial(110.0),
-            Col::PackageName => Column::initial(180.0).clip(true),
-            Col::GdiObjects | Col::UserObjects | Col::Architecture => Column::initial(80.0),
-            _ => Column::initial(64.0),
+            Col::Path | Col::CommandLine => Width::Clip(260.0),
+            Col::Memory | Col::IoRead | Col::IoWrite | Col::Network | Col::CpuTime => Width::Grow(90.0),
+            Col::Priority | Col::Status => Width::Grow(90.0),
+            Col::PowerThrottling => Width::Grow(110.0),
+            Col::PackageName => Width::Clip(180.0),
+            Col::GdiObjects | Col::UserObjects | Col::Architecture => Width::Grow(80.0),
+            _ => Width::Grow(64.0),
         }
     }
 
@@ -502,24 +502,12 @@ impl State {
         }
         let net_on = snap.system.per_process_net;
         let cols = self.columns.clone();
-        let row_h = 20.0;
         let mut clicked = None;
-        let mut table = TableBuilder::new(ui);
-        if let Some(pid) = self.scroll_to.take()
-            && let Some(i) = view.iter().position(|p| p.pid == pid)
-        {
-            table = table.scroll_to_row(i, Some(egui::Align::Center));
-        }
-        table = table
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (i, c) in cols.iter().enumerate() {
-            table = table.column(if i + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
+        let scroll_to = self.scroll_to.take().and_then(|pid| view.iter().position(|p| p.pid == pid));
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
         let mut header_rects: Vec<(usize, egui::Rect)> = Vec::new();
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
+        table::show(ui, "details", &widths, scroll_to, |t| {
+            t.header(SORT_HEADER_HEIGHT, |mut h| {
                 for (col_idx, &c) in cols.iter().enumerate() {
                     h.col(|ui| {
                         let resp = sort_header_drag(ui, c.header(), self.sort.arrow(c));
@@ -545,7 +533,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(row_h, view.len(), |mut row| {
+                body.rows(table::ROW_DENSE, view.len(), |mut row| {
                     let p = view[row.index()];
                     row.set_selected(self.selected.as_ref().is_some_and(|(pid, _)| *pid == p.pid));
                     for &c in &cols {
@@ -555,9 +543,10 @@ impl State {
                     if resp.clicked() {
                         self.selected = Some((p.pid, p.name.clone()));
                     }
-                    resp.context_menu(|ui| process_menu(ui, &self.status, rows, p, true, self.confirm_efficiency));
+                    process_row_menu(&resp, &self.status, rows, p, true, self.confirm_efficiency);
                 });
             });
+        });
         if let Some(k) = clicked {
             self.sort.click(k, k.descending_first());
         }

@@ -14,6 +14,7 @@ mod recorder;
 mod services;
 mod settings;
 mod startup;
+mod table;
 mod timeline;
 mod users;
 

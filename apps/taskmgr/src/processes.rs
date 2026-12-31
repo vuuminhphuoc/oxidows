@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{
     ColumnTotals, ProcGroup, ProcessRow, Snapshot, SortKey, display_name, format_bits_per_sec, format_bytes, group_of,
     is_critical_process, sorted_view, type_label,
@@ -13,6 +12,7 @@ use taskmgr_sys::PriorityClass;
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, sort_header_total};
 
 use crate::icons::Icons;
+use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,19 +120,19 @@ impl PCol {
         }
     }
 
-    fn column(self) -> Column {
+    fn width(self) -> Width {
         match self {
-            PCol::Status => Column::exact(76.0),
-            PCol::Pid => Column::exact(64.0),
-            PCol::Cpu => Column::exact(64.0),
-            PCol::Memory | PCol::Disk | PCol::Network => Column::exact(90.0),
-            PCol::Gpu => Column::exact(60.0),
-            PCol::Power | PCol::PowerTrend => Column::exact(96.0),
-            PCol::Type => Column::initial(120.0).clip(true),
-            PCol::ProcessName => Column::initial(150.0).clip(true),
-            PCol::CommandLine => Column::initial(260.0).clip(true),
-            PCol::GpuEngine => Column::initial(100.0).clip(true),
-            PCol::Publisher => Column::initial(150.0).clip(true),
+            PCol::Status => Width::Exact(76.0),
+            PCol::Pid => Width::Exact(64.0),
+            PCol::Cpu => Width::Exact(64.0),
+            PCol::Memory | PCol::Disk | PCol::Network => Width::Exact(90.0),
+            PCol::Gpu => Width::Exact(60.0),
+            PCol::Power | PCol::PowerTrend => Width::Exact(96.0),
+            PCol::Type => Width::Clip(120.0),
+            PCol::ProcessName => Width::Clip(150.0),
+            PCol::CommandLine => Width::Clip(260.0),
+            PCol::GpuEngine => Width::Clip(100.0),
+            PCol::Publisher => Width::Clip(150.0),
         }
     }
 }
@@ -281,8 +281,25 @@ fn restart_explorer(status: &Status, rows: &[ProcessRow], p: &ProcessRow) {
     });
 }
 
-/// The right-click menu shared by Processes and Details.
-pub fn process_menu(
+/// The right-click menu of a row that shows `p`, on Processes and Details.
+pub fn process_row_menu(
+    row: &egui::Response,
+    status: &Status,
+    rows: &[ProcessRow],
+    p: &ProcessRow,
+    on_details: bool,
+    confirm_efficiency: bool,
+) {
+    // The start time tells a process from a later one with the same PID.
+    table::row_menu(row, (p.pid, p.start_time), |ui, &(pid, start_time)| {
+        match rows.iter().find(|r| r.pid == pid && r.start_time == start_time) {
+            Some(p) => process_menu(ui, status, rows, p, on_details, confirm_efficiency),
+            None => ui.close(),
+        }
+    });
+}
+
+fn process_menu(
     ui: &mut Ui,
     status: &Status,
     rows: &[ProcessRow],
@@ -444,12 +461,6 @@ pub fn process_menu(
 
 /// Shown where per-process network data needs elevation.
 pub const NET_HINT: &str = "Per-process network needs administrator: use Run as administrator";
-
-/// Task Manager style heat: transparent at 0, amber at the top of the scale.
-fn heat(ui: &Ui, fraction: f32) -> Color32 {
-    let base = if ui.visuals().dark_mode { Color32::from_rgb(180, 120, 0) } else { Color32::from_rgb(255, 200, 40) };
-    base.gamma_multiply((0.08 + fraction.clamp(0.0, 1.0) * 0.7).min(0.78))
-}
 
 fn header_menu(ui: &mut Ui, columns: &mut Vec<PCol>) {
     ui_common::MenuItem::new("Name").checked(true).enabled(false).ui(ui);
@@ -613,26 +624,15 @@ impl State {
         let net_pct = |bps: f64| if link_bps <= 0.0 { 0.0 } else { bps * 8.0 * 100.0 / link_bps };
         let percent = self.percent;
         let totals = ColumnTotals::of(sys);
-        let row_h = 22.0;
 
         let mut clicked_sort = None;
         let mut toggle_group = None;
         let mut toggle_app = None;
         let cols = self.columns.clone();
         let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(200.0).clip(true));
-        for &col in &cols {
-            table = table.column(col.column());
-        }
-        if let Some(line_idx) = scroll_to_line {
-            table = table.scroll_to_row(line_idx, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
+        let widths: Vec<Width> = std::iter::once(Width::Fill(200.0)).chain(cols.iter().map(|c| c.width())).collect();
+        table::show(ui, "processes", &widths, scroll_to_line, |t| {
+            t.header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
                 h.col(|ui| {
                     let resp = sort_header_total(ui, "Name", None, self.sort.arrow(SortKey::Name));
                     if resp.clicked() {
@@ -665,7 +665,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(row_h, lines.len(), |mut row| {
+                body.rows(table::ROW, lines.len(), |mut row| {
                     let p: &ProcessRow = match lines[row.index()] {
                         Line::Header(g, n) => {
                             let gi = g as usize;
@@ -725,7 +725,7 @@ impl State {
                     });
                     let paint_heat = |ui: &mut Ui, fraction: f32| {
                         let r = ui.max_rect();
-                        ui.painter().rect_filled(r, 0.0, heat(ui, fraction));
+                        ui.painter().rect_filled(r, 0.0, table::heat_color(ui.visuals().dark_mode, fraction));
                         let cell_hovered = pointer_pos.is_some_and(|pos| r.y_range().contains(pos.y));
                         if cell_hovered && !is_sel {
                             ui.painter().rect_filled(r, 0.0, ui.visuals().widgets.hovered.bg_fill);
@@ -830,11 +830,10 @@ impl State {
                         Line::App(i, _, _) => &rows[i],
                         _ => p,
                     };
-                    resp.context_menu(|ui| {
-                        process_menu(ui, &self.status, rows, target, false, self.confirm_efficiency)
-                    });
+                    process_row_menu(&resp, &self.status, rows, target, false, self.confirm_efficiency);
                 });
             });
+        });
         if let Some(pid) = toggle_app
             && !self.expanded.remove(&pid)
         {
