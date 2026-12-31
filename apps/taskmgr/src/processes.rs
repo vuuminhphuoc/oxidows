@@ -12,6 +12,7 @@ use taskmgr_sys::PriorityClass;
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, sort_header_total};
 
 use crate::columns::{self, Fixed, TableColumn};
+use crate::dialogs;
 use crate::icons::Icons;
 use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
@@ -483,9 +484,7 @@ impl State {
     pub fn show(&mut self, ui: &mut Ui, snap: &Snapshot) -> bool {
         let before_cols = self.columns.clone();
         let rows = &snap.processes;
-        if self.selected.is_some()
-            && ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && ui.ctx().memory(|m| m.focused().is_none())
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
         {
             self.end_selected(rows);
         }
@@ -579,7 +578,7 @@ impl State {
 
         // Enter expands/collapses an app row in Processes
         if ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && ui.ctx().memory(|m| m.focused().is_none())
+            && dialogs::page_has_keys(ui.ctx())
             && let Some((pid, _)) = &self.selected
             && lines.iter().any(|line| matches!(line, Line::App(root, _, n) if rows[*root].pid == *pid && *n > 0))
             && !self.expanded.remove(pid)

@@ -482,7 +482,7 @@ impl State {
 
     /// Left and right move the chosen moment by a minute.
     fn keys(&mut self, ui: &Ui) {
-        if ui.ctx().memory(|m| m.focused().is_some()) {
+        if !crate::dialogs::page_has_keys(ui.ctx()) {
             return;
         }
         let (left, right, esc) = ui.input(|i| {

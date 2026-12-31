@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 
 use crate::Status;
 use crate::columns::{self, Fixed, TableColumn};
+use crate::dialogs;
 use crate::icons::Icons;
 use crate::processes::{NET_HINT, end_task, process_row_menu};
 use crate::table::{self, Width};
@@ -411,6 +412,11 @@ impl State {
         }
     }
 
+    /// Whether "Select columns" is open.
+    pub fn picking(&self) -> bool {
+        self.picking
+    }
+
     /// Selects `pid` and clears the search so the row is visible.
     pub fn select(&mut self, pid: u32, snap: &Snapshot) {
         if let Some(p) = snap.processes.iter().find(|p| p.pid == pid) {
@@ -450,9 +456,7 @@ impl State {
         let before = self.columns.clone();
         self.column_picker(ui.ctx());
 
-        if self.selected.is_some()
-            && ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && ui.ctx().memory(|m| m.focused().is_none())
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
         {
             self.end_selected(rows);
         }
@@ -570,33 +574,33 @@ impl State {
         if !self.picking {
             return;
         }
-        let mut open = true;
-        egui::Window::new("Select columns").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        let done = dialogs::window(ctx, "Select columns", |ui| {
             ui.label("Choose the columns that appear in the table.");
             ui.add_space(4.0);
-            egui::Grid::new("cols").num_columns(2).show(ui, |ui| {
-                for (i, &c) in Col::ALL.iter().enumerate() {
-                    let mut on = self.columns.contains(&c);
-                    let resp = ui.add_enabled(c != Col::Name, egui::Checkbox::new(&mut on, c.title()));
-                    if resp.changed() {
-                        columns::set_visible(&mut self.columns, c, on);
+            egui::ScrollArea::vertical().max_height(dialogs::list_height(ctx)).show(ui, |ui| {
+                egui::Grid::new("cols").num_columns(2).show(ui, |ui| {
+                    for (i, &c) in Col::ALL.iter().enumerate() {
+                        let mut on = self.columns.contains(&c);
+                        let resp = ui.add_enabled(c != Col::Name, egui::Checkbox::new(&mut on, c.title()));
+                        if resp.changed() {
+                            columns::set_visible(&mut self.columns, c, on);
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
                     }
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
+                });
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Reset").clicked() {
                     self.columns = Col::DEFAULT.to_vec();
                 }
-                if ui.button("Close").clicked() {
-                    self.picking = false;
-                }
-            });
+                ui.button("Close").clicked()
+            })
+            .inner
         });
-        if !open {
+        if done {
             self.picking = false;
         }
     }

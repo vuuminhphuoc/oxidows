@@ -57,12 +57,9 @@ struct TypeAhead {
     last_typed: Option<Instant>,
 }
 
-/// Keyboard navigation for every table. Only handles keys when no text field has focus.
+/// Keyboard navigation for every table, unless a text field or a dialog has the keys.
 pub fn list_keys(ui: &egui::Ui, n: usize, cursor: Option<usize>, names: impl Fn(usize) -> String) -> Option<usize> {
-    if ui.ctx().memory(|m| m.focused().is_some()) {
-        return None;
-    }
-    if n == 0 {
+    if n == 0 || !crate::dialogs::page_has_keys(ui.ctx()) {
         return None;
     }
 

@@ -4,6 +4,7 @@
 
 mod columns;
 mod details;
+mod dialogs;
 mod fps;
 mod graph;
 mod history;
@@ -26,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use columns::TableColumn;
+pub use dialogs::{ConfirmAction, Dialog};
 use taskmgr_core::{Extras, Sampler, Snapshot};
 use ui_common::SortBy;
 
@@ -159,41 +161,6 @@ pub fn taskmgr_handler() -> ui_common::default_app::Handler {
     }
 }
 
-/// A modal-ish window opened from a menu.
-pub enum Dialog {
-    RunTask {
-        command: String,
-        admin: bool,
-    },
-    Affinity {
-        pid: u32,
-        name: String,
-        mask: u64,
-        system: u64,
-    },
-    Confirm {
-        text: String,
-        action: ConfirmAction,
-    },
-    /// Result of "Analyze wait chain"; `names` labels the blocking processes.
-    WaitChain {
-        pid: u32,
-        name: String,
-        chains: Vec<taskmgr_core::WaitChain>,
-        names: Vec<(u32, String)>,
-    },
-}
-
-/// Actions that lose someone's work, so they ask first.
-pub enum ConfirmAction {
-    SignOff { session: u32, user: String },
-    Disconnect { session: u32, user: String },
-    EndTree { pid: u32, name: String },
-    CriticalEndTask { pid: u32, name: String },
-    EfficiencyMode { pid: u32, name: String },
-    DeleteTimeline,
-}
-
 /// Shared by every tab and by background actions: the status line, an open dialog, and a
 /// request to jump to a process on the Details tab.
 #[derive(Clone, Default)]
@@ -230,6 +197,19 @@ impl Status {
     pub fn open(&self, d: Dialog) {
         if let Ok(mut m) = self.dialog.lock() {
             *m = Some(d);
+        }
+    }
+    pub fn dialog_open(&self) -> bool {
+        self.dialog.lock().is_ok_and(|m| m.is_some())
+    }
+    /// Takes the dialog out while it draws, so that it may open another one.
+    fn take_dialog(&self) -> Option<Dialog> {
+        self.dialog.lock().ok()?.take()
+    }
+    /// Puts it back, unless another one opened meanwhile.
+    fn keep_dialog(&self, d: Dialog) {
+        if let Ok(mut m) = self.dialog.lock() {
+            m.get_or_insert(d);
         }
     }
     pub fn used(&self) {
@@ -543,172 +523,6 @@ impl App {
 }
 
 impl App {
-    fn dialogs(&mut self, ctx: &egui::Context) {
-        let Ok(mut slot) = self.status.dialog.lock() else {
-            return;
-        };
-        let mut close = false;
-        match slot.as_mut() {
-            None => {}
-            Some(Dialog::RunTask { command, admin }) => {
-                egui::Window::new("Create new task").collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label("Type the name of a program, folder, document or Internet resource.");
-                    let r = ui.add(egui::TextEdit::singleline(command).desired_width(360.0).hint_text("e.g. notepad"));
-                    r.request_focus();
-                    ui.checkbox(admin, "Create this task with administrative privileges");
-                    ui.horizontal(|ui| {
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("OK").clicked() || enter) && !command.trim().is_empty() {
-                            match taskmgr_sys::run_new_task(command, *admin) {
-                                Ok(()) => self.status.set(format!("Started {command}")),
-                                Err(e) => self.status.set(format!("Could not start {command}: {e}")),
-                            }
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Affinity { pid, name, mask, system }) => {
-                egui::Window::new("Processor affinity").collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label(format!("Which processors are allowed to run {name} ({pid})?"));
-                    let cpus: Vec<u32> = (0..64).filter(|i| *system & (1u64 << i) != 0).collect();
-                    let mut all = *mask & *system == *system;
-                    if ui.checkbox(&mut all, "<All Processors>").changed() {
-                        *mask = if all { *system } else { 0 };
-                    }
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        egui::Grid::new("cpus").show(ui, |ui| {
-                            for (n, i) in cpus.iter().enumerate() {
-                                let mut on = *mask & (1u64 << i) != 0;
-                                if ui.checkbox(&mut on, format!("CPU {i}")).changed() {
-                                    *mask ^= 1u64 << i;
-                                }
-                                if n % 4 == 3 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(*mask != 0, egui::Button::new("OK")).clicked() {
-                            match taskmgr_sys::set_affinity(*pid, *mask) {
-                                Ok(()) => self.status.set(format!("Affinity of {name} set")),
-                                Err(e) => self.status.set(format!("Could not set affinity of {name}: {e}")),
-                            }
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Confirm { text, action }) => {
-                egui::Window::new("Task Manager").collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label(text.as_str());
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let confirm_label = match action {
-                            ConfirmAction::SignOff { .. } => "Yes",
-                            ConfirmAction::Disconnect { .. } => "Yes",
-                            ConfirmAction::EndTree { .. } => "End process tree",
-                            ConfirmAction::CriticalEndTask { .. } => "Shut down",
-                            ConfirmAction::EfficiencyMode { .. } => "Turn on Efficiency mode",
-                            ConfirmAction::DeleteTimeline => "Delete",
-                        };
-                        let cancel_label = match action {
-                            ConfirmAction::SignOff { .. } | ConfirmAction::Disconnect { .. } => "No",
-                            _ => "Cancel",
-                        };
-                        if ui.button(confirm_label).clicked() {
-                            let msg = match action {
-                                ConfirmAction::SignOff { session, user } => match taskmgr_sys::logoff_session(*session)
-                                {
-                                    Ok(()) => format!("Signing out {user}"),
-                                    Err(e) => format!("Could not sign out {user}: {e}"),
-                                },
-                                ConfirmAction::Disconnect { session, user } => {
-                                    match taskmgr_sys::disconnect_session(*session) {
-                                        Ok(()) => format!("Disconnected {user}"),
-                                        Err(e) => format!("Could not disconnect {user}: {e}"),
-                                    }
-                                }
-                                ConfirmAction::EndTree { pid, name } => {
-                                    processes::end_tree(&self.status, &self.snapshot.processes, *pid, name);
-                                    String::new()
-                                }
-                                ConfirmAction::CriticalEndTask { pid, name } => {
-                                    processes::end_task(&self.status, &self.snapshot.processes, *pid, name);
-                                    String::new()
-                                }
-                                ConfirmAction::EfficiencyMode { pid, name } => {
-                                    match taskmgr_sys::set_efficiency_mode(*pid, true) {
-                                        Ok(()) => format!("Efficiency mode on for {name}"),
-                                        Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
-                                    }
-                                }
-                                ConfirmAction::DeleteTimeline => match recorder::delete_history() {
-                                    Ok(()) => "Timeline history deleted".to_string(),
-                                    Err(e) => format!("Could not delete the timeline history: {e}"),
-                                },
-                            };
-                            if !msg.is_empty() {
-                                self.status.set(msg);
-                            }
-                            close = true;
-                        }
-                        if ui.button(cancel_label).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            Some(Dialog::WaitChain { pid, name, chains, names }) => {
-                egui::Window::new("Analyze wait chain").collapsible(false).resizable(true).show(ctx, |ui| {
-                    if chains.is_empty() {
-                        ui.label(format!(
-                            "{name} ({pid}) is running normally: none of its threads are waiting on another process."
-                        ));
-                    } else {
-                        ui.label(format!("{name} ({pid}) has {} blocked thread(s).", chains.len()));
-                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                            for c in chains.iter() {
-                                let cycle = if c.cycle { "  (deadlock)" } else { "" };
-                                ui.label(format!("Thread {}: waits on {}{cycle}", c.thread, c.steps.join(" -> ")));
-                            }
-                        });
-                        if !names.is_empty() {
-                            ui.separator();
-                            ui.label("Ending one of these processes may let it continue:");
-                            for (p, n) in names.iter() {
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{n} ({p})"));
-                                    if ui.button("End process").clicked() {
-                                        self.status.set(match taskmgr_sys::end_process(*p) {
-                                            Ok(()) => format!("Ended {n} ({p})"),
-                                            Err(e) => format!("Could not end {n} ({p}): {e}"),
-                                        });
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-            }
-        }
-        if close {
-            *slot = None;
-        }
-    }
-}
-
-impl App {
     /// The navigation pane, as in Windows 11's Task Manager: a menu button that collapses it to
     /// icons, the pages, and Settings at the bottom.
     fn nav(&mut self, ui: &mut egui::Ui) {
@@ -788,7 +602,7 @@ impl App {
                         .iter()
                         .any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
                 });
-                if esc && (r.has_focus() || r.lost_focus()) {
+                if esc && !dialogs::is_open(ui.ctx()) && (r.has_focus() || r.lost_focus()) {
                     self.search.clear();
                 }
             });
@@ -1041,6 +855,8 @@ impl eframe::App for App {
             self.tab = Tab::ALL[if next { (i + 1) % n } else { (i + n - 1) % n }];
         }
 
+        let picking = self.tab == Tab::Details && self.details.picking();
+        dialogs::begin_frame(ui.ctx(), self.status.dialog_open() || picking);
         // Summary view: the Performance list alone, as in Task Manager.
         let summary = self.tab == Tab::Performance && self.performance.summary;
         if !summary {
@@ -1058,7 +874,7 @@ impl eframe::App for App {
             self.search = pid.to_string();
             self.services.show_pid(pid);
         }
-        self.dialogs(ui.ctx());
+        dialogs::show(ui.ctx(), &self.status, &snap.processes);
         WANT_SERVICES.store(self.tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(self.tab == Tab::Users, Ordering::Relaxed);
         if self.tab != Tab::Timeline {
