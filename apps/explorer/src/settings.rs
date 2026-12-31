@@ -195,6 +195,8 @@ pub struct Settings {
     pub transparency: bool,
     /// Copy and delete many files with several threads where nothing needs asking.
     pub fast_file_ops: bool,
+    /// Open zip files (and other archives Windows can show) in this window, like folders.
+    pub archives_as_folders: bool,
 }
 /// Nearby sharing (LocalSend protocol).
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -250,6 +252,7 @@ impl Default for Settings {
             search_contents: false,
             transparency: false,
             fast_file_ops: true,
+            archives_as_folders: true,
         }
     }
 }
@@ -403,6 +406,7 @@ impl Settings {
                 "theme" => s.theme = Theme::parse(v),
                 "transparency" => s.transparency = flag(v),
                 "fast_file_ops" => s.fast_file_ops = v != "false",
+                "archives_as_folders" => s.archives_as_folders = v != "false",
                 "favorite" if !v.is_empty() => s.favorites.push(PathBuf::from(v)),
                 "favorites" if !v.is_empty() => {
                     for p in v.split(',') {
@@ -520,6 +524,7 @@ impl Settings {
             self.search_contents,
         ));
         out.push_str(&format!("transparency={}\nfast_file_ops={}\n", self.transparency, self.fast_file_ops));
+        out.push_str(&format!("archives_as_folders={}\n", self.archives_as_folders));
         for p in &self.favorites {
             out.push_str(&format!("favorite={}\n", p.display()));
         }
@@ -779,6 +784,7 @@ mod tests {
             theme: Theme::Light,
             transparency: true,
             fast_file_ops: false,
+            archives_as_folders: false,
             folders: BTreeMap::new(),
             pinned: Vec::new(),
             show_protected: false,
