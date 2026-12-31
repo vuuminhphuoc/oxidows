@@ -29,8 +29,12 @@ pub fn nav_item_opt(
     sense: Sense,
     draw_indicator: bool,
 ) -> Response {
-    let width = ui.available_width().max(NAV_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, NAV_HEIGHT), sense);
+    let (height, radius) = match theme::look() {
+        theme::Look::Windows => (NAV_HEIGHT, 4.0),
+        theme::Look::Oxi => (NAV_HEIGHT + 4.0, 6.0),
+    };
+    let width = ui.available_width().max(height);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), sense);
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -38,12 +42,12 @@ pub fn nav_item_opt(
     let painter = ui.painter();
     let body = rect.shrink2(vec2(0.0, 1.0));
     if selected {
-        painter.rect_filled(body, 4.0, p.hover);
+        painter.rect_filled(body, radius, p.current);
     } else {
         let t = crate::motion::fade(ui.ctx(), resp.id, resp.hovered());
         if t > 0.0 {
             let hover_color = theme::mix(p.chrome, p.hover, 0.6);
-            painter.rect_filled(body, 4.0, crate::motion::lerp_color(egui::Color32::TRANSPARENT, hover_color, t));
+            painter.rect_filled(body, radius, crate::motion::lerp_color(egui::Color32::TRANSPARENT, hover_color, t));
         }
     }
     if selected && draw_indicator {
@@ -193,11 +197,6 @@ pub fn command_separator(ui: &mut Ui) {
     let p = Palette::of(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
     ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, p.divider));
-}
-
-/// The title at the top of a page ("Processes", "Settings"), Segoe UI Semibold 20 px.
-pub fn page_title(ui: &mut Ui, title: &str) -> Response {
-    ui.label(egui::RichText::new(title).text_style(egui::TextStyle::Heading))
 }
 
 /// A secondary-text label, e.g. a hint or a unit.

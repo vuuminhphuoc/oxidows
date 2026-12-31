@@ -1,14 +1,20 @@
 //! What the tables of every page share: sideways scrolling, rows that take a click anywhere,
-//! column widths, row heights, the menu of a row and the heat colour. Headers, cells and selection
-//! belong to the pages.
+//! column widths, headers, figures and their heat, and the menu of a row. What the cells say and
+//! which row is selected belong to the pages.
 
-use egui::{Align, Color32, Id, Layout, Response, ScrollArea, Sense, Ui, vec2};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Align, Color32, FontId, Id, Layout, Response, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use egui_extras::{Column, TableBuilder};
+use ui_common::{Palette, motion, theme};
 
-/// Row heights; the table adds the item spacing (4) between rows.
-pub const ROW_DENSE: f32 = 20.0;
-pub const ROW: f32 = 22.0;
-pub const ROW_TALL: f32 = 24.0;
+/// The height of a row; the table adds the item spacing (4) between rows.
+pub const ROW: f32 = 24.0;
+/// The height of the header, and of one with totals above the titles (Processes, Users).
+pub const HEAD: f32 = 30.0;
+pub const HEAD_TOTAL: f32 = 48.0;
+/// The room between the text of two columns. Half of it belongs to each: a selected row reaches
+/// that far past its text, which is also the margin of the card around the table.
+pub const GAP: f32 = 16.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Width {
@@ -50,11 +56,12 @@ pub fn fill_last(widths: impl IntoIterator<Item = Width>) -> Vec<Width> {
 }
 
 /// A table that scrolls sideways when its columns don't fit. `add` gets the builder with its
-/// columns, and adds the header and the rows. `scroll_to` centres that row.
+/// columns, and adds the header, `head` high, and the rows. `scroll_to` centres that row.
 pub fn show(
     ui: &mut Ui,
     id: &'static str,
     widths: &[Width],
+    head: f32,
     scroll_to: Option<usize>,
     add: impl FnOnce(TableBuilder<'_>),
 ) {
@@ -68,6 +75,10 @@ pub fn show(
     ui.scope(|ui| {
         // Text that can be selected takes the click, and the row would not get it.
         ui.style_mut().interaction.selectable_labels = false;
+        ui.spacing_mut().item_spacing.x = GAP;
+        // No lines between the columns, until the pointer is where one can be dragged.
+        let line = std::mem::replace(&mut ui.visuals_mut().widgets.noninteractive.bg_stroke, Stroke::NONE);
+        let top = ui.next_widget_position().y;
         let page_clip = ui.clip_rect();
         let inner = ui.spacing().scroll;
         // The sideways bar has its own strip: over the last row it would take that row's clicks. No
@@ -86,6 +97,8 @@ pub fn show(
                 .id_salt(id)
                 .resizable(true)
                 .sense(Sense::click())
+                // In a low window it gets what is left, rather than growing past the window.
+                .min_scrolled_height(0.0)
                 .cell_layout(Layout::left_to_right(Align::Center));
             for w in widths {
                 let c = w.column();
@@ -101,7 +114,132 @@ pub fn show(
                 ui.expand_to_include_x(left + view.right());
             }
         });
+        // Between the header and the first row; it stays while the columns scroll sideways.
+        let across = ui.min_rect().x_range().expand(GAP / 2.0);
+        ui.painter().hline(across, top + head + ui.spacing().item_spacing.y / 2.0, line);
     });
+}
+
+/// The header of a column: a click sorts by it, and an arrow beside the title shows the order.
+#[derive(Default)]
+pub struct Head<'a> {
+    pub title: &'a str,
+    /// Over figures, which stand at the right of their column.
+    pub right: bool,
+    /// The column's total ("37%"), larger, above the title.
+    pub total: Option<&'a str>,
+    /// `Some(descending)` on the column the table is sorted by.
+    pub sorted: Option<bool>,
+    /// Responds to dragging as well.
+    pub drag: bool,
+}
+
+impl Head<'_> {
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let sense = if self.drag { Sense::click_and_drag() } else { Sense::click() };
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), sense);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, self.title));
+        if !ui.is_rect_visible(rect) {
+            return resp;
+        }
+        let p = Palette::of(ui);
+        let painter = ui.painter();
+        let t = motion::fade(ui.ctx(), resp.id, resp.hovered());
+        if t > 0.0 {
+            let r = rect.expand2(vec2(GAP / 2.0 - 2.0, 0.0));
+            painter.rect_filled(r, 4.0, motion::lerp_color(Color32::TRANSPARENT, p.hover, t));
+        }
+        const ARROW: f32 = 11.0;
+        let (font, color) = match self.sorted {
+            Some(_) => (theme::semibold(theme::BODY), p.text),
+            None => (FontId::proportional(theme::BODY), p.text_secondary),
+        };
+        let arrow = if self.sorted.is_some() { ARROW } else { 0.0 };
+        let line = |text: &str, font, color, width: f32| {
+            let mut job = LayoutJob::simple_singleline(text.to_string(), font, color);
+            job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
+            painter.layout_job(job)
+        };
+        let x = |width: f32| if self.right { rect.right() - width } else { rect.left() };
+        let title = line(self.title, font, color, rect.width() - arrow);
+        let (w, y) = (title.size().x, rect.bottom() - title.size().y - 5.0);
+        let left = x(w + arrow);
+        if let Some(total) = self.total {
+            let g = line(total, FontId::proportional(17.0), p.text, rect.width());
+            painter.galley(pos2(x(g.size().x), y - g.size().y + 1.0), g, p.text);
+        }
+        let middle = y + title.size().y / 2.0 + 1.0;
+        painter.galley(pos2(left, y), title, color);
+        if let Some(descending) = self.sorted {
+            let (x, d) = (left + w + 7.0, if descending { 1.0 } else { -1.0 });
+            let tip = pos2(x, middle + 4.0 * d);
+            let stroke = Stroke::new(1.2, p.text);
+            painter.line_segment([pos2(x, middle - 4.0 * d), tip], stroke);
+            painter.line(vec![tip + vec2(-3.0, -3.0 * d), tip, tip + vec2(3.0, -3.0 * d)], stroke);
+        }
+        // Windows keeps the arrow pointer over headers.
+        resp
+    }
+}
+
+/// Gives a cell with more than one thing in it (icon and name) the normal room between them.
+pub fn tight(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 8.0;
+}
+
+/// The name of an app and how many processes it has. A long name is shortened, never the number.
+pub fn name(ui: &mut Ui, name: &str, count: Option<usize>) -> Response {
+    let color = Palette::of(ui).text_secondary;
+    let count = count.map(|n| n.to_string());
+    let taken = count.as_ref().map_or(0.0, |n| {
+        let g = ui.painter().layout_no_wrap(n.clone(), FontId::proportional(theme::BODY), color);
+        g.size().x + ui.spacing().item_spacing.x
+    });
+    let r = ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - taken).max(0.0));
+        // Callers add a hint that has the whole name; egui's own would stand above it.
+        ui.add(egui::Label::new(name).show_tooltip_when_elided(false))
+    });
+    if let Some(n) = count {
+        ui.label(RichText::new(n).color(color));
+    }
+    r.inner
+}
+
+/// Text at the right of its cell.
+pub fn right(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text)).inner
+}
+
+/// A figure at the right of its cell, on its heat: the colour of the resource and how much of the
+/// scale it takes. Zero is dimmed and has none, so what did something stands out.
+pub fn number(ui: &mut Ui, text: impl Into<String>, heat: Option<(Color32, f32)>) -> Response {
+    let text = text.into();
+    if is_zero(&text) {
+        return right(ui, RichText::new(text).color(Palette::of(ui).dim));
+    }
+    if let Some((color, fraction)) = heat {
+        // Cells clip what they hold; the heat reaches into the room beside them, but not out of
+        // the table where its edge cuts the cell.
+        let beside = vec2(GAP / 2.0 - 2.0, 0.0);
+        let (cell, mut clip) = (ui.max_rect(), ui.clip_rect());
+        if clip.left() <= cell.left() {
+            clip.min.x -= beside.x;
+        }
+        if clip.right() >= cell.right() {
+            clip.max.x += beside.x;
+        }
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(clip);
+        painter.rect_filled(ui.max_rect().expand2(beside), 5.0, heat_color(color, fraction));
+    }
+    right(ui, text)
+}
+
+/// "0%", "0.0%", "0 B/s", "0:00:00": digits, and none but 0.
+fn is_zero(text: &str) -> bool {
+    let mut digits = text.chars().filter(char::is_ascii_digit).peekable();
+    digits.peek().is_some() && digits.all(|c| c == '0')
 }
 
 /// The right-click menu of a row, for what the row held when the menu opened. The menu stays at the
@@ -118,15 +256,15 @@ pub fn row_menu<K: Clone + Send + Sync + 'static>(row: &Response, key: K, add: i
     });
 }
 
-/// Task Manager's heat: faint at 0, amber at the top of the scale.
-pub fn heat_color(dark: bool, fraction: f32) -> Color32 {
-    let base = if dark { Color32::from_rgb(180, 120, 0) } else { Color32::from_rgb(255, 200, 40) };
-    base.gamma_multiply((0.08 + fraction.clamp(0.0, 1.0) * 0.7).min(0.78))
+/// The heat behind a figure: faint near 0, clear at the top of the scale. The text stays readable
+/// on it (see the contrast test of the palette).
+fn heat_color(color: Color32, fraction: f32) -> Color32 {
+    color.gamma_multiply(0.07 + fraction.clamp(0.0, 1.0) * 0.33)
 }
 
 #[cfg(test)]
 mod tests {
-    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2};
+    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     use super::*;
 
@@ -146,7 +284,7 @@ mod tests {
         let mut out = Vec::new();
         for _ in 0..4 {
             frame(ctx, width, Vec::new(), |ui| {
-                show(ui, "test", widths, None, |t| {
+                show(ui, "test", widths, 20.0, None, |t| {
                     t.header(20.0, |mut h| widths.iter().for_each(|_| drop(h.col(|_| {})))).body(|b| {
                         b.rows(ROW, 3, |mut row| {
                             let first = row.index() == 0;
@@ -173,10 +311,20 @@ mod tests {
 
     #[test]
     fn heat_stays_on_its_scale() {
-        assert_eq!(heat_color(true, 1.0), heat_color(true, 9.0));
-        assert_eq!(heat_color(false, 0.0), heat_color(false, -1.0));
-        assert!(heat_color(false, 0.0).a() > 0);
-        assert_ne!(heat_color(false, 1.0), heat_color(true, 1.0));
+        let c = Color32::from_rgb(0x1f, 0x6f, 0xd0);
+        assert_eq!(heat_color(c, 1.0), heat_color(c, 9.0));
+        assert_eq!(heat_color(c, 0.0), heat_color(c, -1.0));
+        assert!(heat_color(c, 0.0).a() > 0 && heat_color(c, 1.0).a() <= 102);
+    }
+
+    #[test]
+    fn zeros() {
+        for z in ["0", "0%", "0.0%", "0 B/s", "0 Kbps", "0:00:00"] {
+            assert!(is_zero(z), "{z}");
+        }
+        for v in ["", "-", "Yes", "0.1%", "10 KB", "0:00:01", "Very low"] {
+            assert!(!is_zero(v), "{v}");
+        }
     }
 
     #[test]
@@ -212,7 +360,7 @@ mod tests {
     impl Rows {
         fn frame(&mut self, ctx: &Context, events: Vec<Event>) {
             frame(ctx, 400.0, events, |ui| {
-                show(ui, "test", &[Width::Fill(100.0)], None, |t| {
+                show(ui, "test", &[Width::Fill(100.0)], 20.0, None, |t| {
                     t.header(20.0, |mut h| drop(h.col(|_| {}))).body(|b| {
                         b.rows(ROW, 2, |mut row| {
                             let i = row.index();

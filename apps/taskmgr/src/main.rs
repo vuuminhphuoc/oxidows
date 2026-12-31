@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod columns;
+mod commands;
 mod details;
 mod dialogs;
 mod fps;
@@ -30,6 +31,16 @@ use columns::TableColumn;
 pub use dialogs::{ConfirmAction, Dialog};
 use taskmgr_core::{Extras, Sampler, Snapshot};
 use ui_common::SortBy;
+
+/// The height of the header row, the room above and below it, and around the content.
+const HEADER: f32 = 32.0;
+const HEADER_GAP: i8 = 6;
+const CARD_GAP: i8 = 10;
+/// The room below the last item of the navigation.
+const NAV_BOTTOM: f32 = 8.0;
+/// How wide the search box may get, and what the commands beside it leave it.
+const SEARCH_MAX: f32 = 236.0;
+const SEARCH_MIN: f32 = 130.0;
 
 /// The sort of every table, in tab order.
 type Sorts = (
@@ -398,6 +409,7 @@ impl App {
         }
         let settings = settings::Settings::load();
         let transparent = settings.transparency && ui_common::mica::is_supported();
+        ui_common::set_look(ui_common::Look::Oxi);
         ui_common::setup_with_transparency(&cc.egui_ctx, settings.theme, transparent);
         if settings.always_on_top {
             settings.apply_on_top(&cc.egui_ctx);
@@ -528,17 +540,27 @@ impl App {
     fn nav(&mut self, ui: &mut egui::Ui) {
         // Narrow windows get the icon strip, as Task Manager does.
         let open = self.nav_open && ui.ctx().content_rect().width() >= 720.0;
-        let target_width = if open { 200.0 } else { 52.0 };
+        let target_width = if open { 176.0 } else { 54.0 };
         let width = ui_common::motion::animate_value(ui.ctx(), egui::Id::new("taskmgr_nav_width"), target_width, 0.15);
-        egui::Panel::left("nav").resizable(false).exact_size(width).show(ui, |ui| {
-            ui.add_space(4.0);
-            let menu = ui_common::Icon::Menu;
-            if ui_common::tool_button(ui, menu, true, if open { "Collapse navigation" } else { "Expand navigation" })
-                .clicked()
-            {
+        let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: HEADER_GAP,
+            bottom: 0,
+        });
+        let nav = egui::Panel::left("nav").resizable(false).show_separator_line(false).frame(frame);
+        nav.exact_size(width).show(ui, |ui| {
+            // As high as the header beside it, so that the pages start where the content does.
+            let menu = ui_common::tool_button_widget(ui_common::Icon::Menu).min_size(egui::vec2(40.0, HEADER));
+            let hint = if open { "Collapse navigation" } else { "Expand navigation" };
+            if ui.add(menu).on_hover_text(hint).clicked() {
                 self.nav_open = !open;
             }
-            ui.add_space(4.0);
+            ui.add_space(f32::from(HEADER_GAP) - ui.spacing().item_spacing.y);
+            // The lowest window has room for the pages and Settings only without gaps.
+            let rows = Tab::ALL.len() as f32;
+            let spare = ui.available_height() - NAV_BOTTOM - rows * (ui_common::NAV_HEIGHT + 4.0);
+            ui.spacing_mut().item_spacing.y = (spare / rows).clamp(0.0, 4.0);
             let show_labels = open && width > 100.0;
             let mut selected_rect = None;
             let mut item = |ui: &mut egui::Ui, t: Tab| {
@@ -557,7 +579,7 @@ impl App {
                 item(ui, t);
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(6.0);
+                ui.add_space(NAV_BOTTOM);
                 item(ui, Tab::Settings);
             });
             if let Some(rect) = selected_rect {
@@ -575,83 +597,92 @@ impl App {
         });
     }
 
-    fn search_bar(&mut self, ui: &mut egui::Ui) {
+    /// The title of the page, its commands, the search box and the menu, in one row.
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let snap = self.snapshot.clone();
+        let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin {
+            left: 12,
+            right: CARD_GAP,
+            top: HEADER_GAP,
+            bottom: HEADER_GAP,
+        });
+        egui::Panel::top("header").show_separator_line(false).frame(frame).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(HEADER);
+                let end = ui.max_rect().right();
+                ui.label(egui::RichText::new(self.tab.label()).font(ui_common::theme::semibold(19.0)));
+                let more = self.tab != Tab::Settings;
+                if more {
+                    ui.add_space(4.0);
+                    let after = SEARCH_MIN + ui_common::TOOL_SIZE.x + 2.0 * ui.spacing().item_spacing.x;
+                    let room = end - ui.next_widget_position().x - after;
+                    // The Timeline's commands follow the recorder.
+                    let recording = self.tab == Tab::Timeline && self.settings.timeline;
+                    commands::show(ui, (self.tab.label(), recording), room, |c| self.commands(c, &snap));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if more {
+                        self.see_more_menu(ui);
+                    }
+                    self.search_box(ui);
+                });
+            });
+            self.info_bar(ui);
+        });
+    }
+
+    fn commands(&mut self, c: &mut commands::Commands<'_>, snap: &Snapshot) {
+        match self.tab {
+            Tab::Processes => self.processes.commands(c, snap),
+            Tab::AppHistory => self.history.commands(c),
+            Tab::Timeline => {
+                if let Some(a) = self.timeline.commands(c) {
+                    self.timeline_action(a);
+                }
+            }
+            Tab::Startup => self.startup.commands(c, snap),
+            Tab::Users => self.users.commands(c, snap),
+            Tab::Details => self.details.commands(c, snap),
+            Tab::Services => self.services.commands(c, snap),
+            Tab::Performance | Tab::Settings => {}
+        }
+        if c.button(ui_common::Icon::Add, "Run new task", true, "").clicked() {
+            self.status.open(Dialog::RunTask { command: String::new(), admin: false });
+        }
+    }
+
+    fn search_box(&mut self, ui: &mut egui::Ui) {
         let focus_search = ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::CTRL, egui::Key::E) || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
         });
         let before = self.search.clone();
-        egui::Panel::top("search").show_separator_line(false).show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let total_w = 360.0 + 16.0 + ui.spacing().item_spacing.x;
-                let pad = ((ui.available_width() - total_w) / 2.0).max(0.0);
-                ui.add_space(pad);
-                ui.label(ui_common::Icon::Search.rich());
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .desired_width(360.0)
-                        .hint_text("Type a name, publisher, or PID to search"),
-                );
-                if focus_search {
-                    r.request_focus();
-                }
-                // egui drops focus on Esc before widgets see the key, so read it from the raw events.
-                let esc = ui.input(|i| {
-                    i.raw
-                        .events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
-                });
-                if esc && !dialogs::is_open(ui.ctx()) && (r.has_focus() || r.lost_focus()) {
-                    self.search.clear();
-                }
-            });
-            ui.add_space(4.0);
+        let width = ui.available_width().min(SEARCH_MAX);
+        let hint = if width < 200.0 { "Search" } else { "Name, publisher or PID" };
+        let p = ui_common::Palette::of(ui);
+        let r = ui.add_sized(
+            egui::vec2(width, 30.0),
+            egui::TextEdit::singleline(&mut self.search)
+                // The same on every page, or the focus is lost when typing leaves Settings.
+                .id(egui::Id::new("search"))
+                .prefix(ui_common::Icon::Search.sized(14.0).color(p.text_secondary))
+                .margin(egui::Margin::symmetric(8, 0))
+                .vertical_align(egui::Align::Center)
+                .hint_text(hint),
+        );
+        let r = r.on_hover_text("Type a name, publisher, or PID to search (Ctrl+F)");
+        if focus_search {
+            r.request_focus();
+        }
+        // egui drops focus on Esc before widgets see the key, so read it from the raw events.
+        let esc = ui.input(|i| {
+            i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
         });
+        if esc && !dialogs::is_open(ui.ctx()) && (r.has_focus() || r.lost_focus()) {
+            self.search.clear();
+        }
         if self.search != before && matches!(self.tab, Tab::Performance | Tab::Settings) {
             self.tab = Tab::Processes;
         }
-    }
-
-    /// The page title on the left, commands on the right.
-    fn header(&mut self, ui: &mut egui::Ui) {
-        let snap = self.snapshot.clone();
-        egui::Panel::top("header").show_separator_line(false).show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui_common::page_title(ui, self.tab.label());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.tab != Tab::Settings {
-                        self.see_more_menu(ui);
-                        ui_common::command_separator(ui);
-                        match self.tab {
-                            Tab::Processes => self.processes.commands(ui, &snap),
-                            Tab::Performance => {}
-                            Tab::AppHistory => self.history.commands(ui),
-                            Tab::Timeline => {
-                                if let Some(a) = self.timeline.commands(ui) {
-                                    self.timeline_action(a);
-                                }
-                            }
-                            Tab::Startup => self.startup.commands(ui, &snap),
-                            Tab::Users => self.users.commands(ui, &snap),
-                            Tab::Details => self.details.commands(ui, &snap),
-                            Tab::Services => self.services.commands(ui, &snap),
-                            Tab::Settings => {}
-                        }
-                        if self.tab != Tab::Performance {
-                            ui_common::command_separator(ui);
-                        }
-                        if ui_common::command_button(ui, ui_common::Icon::Add, "Run new task", true, "").clicked() {
-                            self.status.open(Dialog::RunTask { command: String::new(), admin: false });
-                        }
-                    }
-                });
-            });
-            self.info_bar(ui);
-            ui.add_space(4.0);
-        });
     }
 
     fn timeline_action(&mut self, a: timeline::Action) {
@@ -860,7 +891,6 @@ impl eframe::App for App {
         // Summary view: the Performance list alone, as in Task Manager.
         let summary = self.tab == Tab::Performance && self.performance.summary;
         if !summary {
-            self.search_bar(ui);
             self.nav(ui);
             self.header(ui);
         }
@@ -881,18 +911,58 @@ impl eframe::App for App {
             self.timeline.leave();
         }
 
-        let content = ui_common::content_frame(ui.style());
+        // The content is a card on the window; the list alone (summary view) fills it.
+        let style = ui.style();
+        let edge = if summary { 0 } else { CARD_GAP };
+        let around = egui::Frame::new().fill(style.visuals.panel_fill).inner_margin(egui::Margin {
+            left: 0,
+            right: edge,
+            top: 0,
+            bottom: edge,
+        });
+        let card = egui::Frame::new()
+            .fill(style.visuals.extreme_bg_color)
+            .stroke(if summary { egui::Stroke::NONE } else { style.visuals.widgets.noninteractive.bg_stroke })
+            .corner_radius(if summary { 0 } else { 8 })
+            .inner_margin(egui::Margin::symmetric((table::GAP / 2.0) as i8, 4));
         let sorts = self.sorts();
-        egui::CentralPanel::default().frame(content).show(ui, |ui| match self.tab {
+        egui::CentralPanel::default().frame(around).show(ui, |ui| {
+            card.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.content(ui, &snap);
+            })
+        });
+        if self.processes.group != self.settings.group_by_type {
+            self.settings.group_by_type = self.processes.group;
+            self.save_settings();
+        }
+        if self.sorts() != sorts {
+            let s = &mut self.settings;
+            s.sort_processes = self.processes.sort.to_text(taskmgr_core::SortKey::key);
+            s.sort_history = self.history.sort.to_text(history::Col::key);
+            s.sort_startup = self.startup.sort.to_text(startup::Col::key);
+            s.sort_users = self.users.sort.to_text(users::Col::key);
+            s.sort_details = self.details.sort.to_text(details::Col::key);
+            s.sort_services = self.services.sort.to_text(services::Col::key);
+            s.sort_timeline = self.timeline.sort.to_text(timeline::Col::key);
+            self.save_settings();
+        }
+    }
+}
+
+impl App {
+    /// The page itself.
+    fn content(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        match self.tab {
             Tab::Processes => {
                 self.processes.filter = self.search.clone();
-                if self.processes.show(ui, &snap) {
+                if self.processes.show(ui, snap) {
                     self.settings.processes_columns = columns::to_text(&self.processes.columns);
                     self.save_settings();
                 }
             }
             Tab::Performance => {
-                self.performance.show(ui, &snap);
+                self.performance.show(ui, snap);
                 let p = &self.performance;
                 if (p.per_core, p.kernel) != (self.settings.cpu_logical, self.settings.cpu_kernel) {
                     self.settings.cpu_logical = p.per_core;
@@ -916,7 +986,7 @@ impl eframe::App for App {
             }
             Tab::Startup => {
                 self.startup.filter = self.search.clone();
-                if self.startup.show(ui, &snap) {
+                if self.startup.show(ui, snap) {
                     self.settings.startup_columns = columns::to_text(&self.startup.columns);
                     self.save_settings();
                 }
@@ -924,21 +994,21 @@ impl eframe::App for App {
             Tab::Users => {
                 self.users.filter = self.search.clone();
                 self.users.show_full_name = self.settings.show_full_account_name;
-                if self.users.show(ui, &snap) {
+                if self.users.show(ui, snap) {
                     self.settings.users_columns = columns::to_text(&self.users.columns);
                     self.save_settings();
                 }
             }
             Tab::Details => {
                 self.details.filter = self.search.clone();
-                if self.details.show(ui, &snap) {
+                if self.details.show(ui, snap) {
                     self.settings.details_columns = columns::to_text(&self.details.columns);
                     self.save_settings();
                 }
             }
             Tab::Services => {
                 self.services.filter = self.search.clone();
-                self.services.show(ui, &snap);
+                self.services.show(ui, snap);
             }
             Tab::Settings => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -973,21 +1043,6 @@ impl eframe::App for App {
                     self.updater.ui(ui);
                 });
             }
-        });
-        if self.processes.group != self.settings.group_by_type {
-            self.settings.group_by_type = self.processes.group;
-            self.save_settings();
-        }
-        if self.sorts() != sorts {
-            let s = &mut self.settings;
-            s.sort_processes = self.processes.sort.to_text(taskmgr_core::SortKey::key);
-            s.sort_history = self.history.sort.to_text(history::Col::key);
-            s.sort_startup = self.startup.sort.to_text(startup::Col::key);
-            s.sort_users = self.users.sort.to_text(users::Col::key);
-            s.sort_details = self.details.sort.to_text(details::Col::key);
-            s.sort_services = self.services.sort.to_text(services::Col::key);
-            s.sort_timeline = self.timeline.sort.to_text(timeline::Col::key);
-            self.save_settings();
         }
     }
 }

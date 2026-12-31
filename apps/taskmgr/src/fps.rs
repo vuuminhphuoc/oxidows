@@ -6,12 +6,10 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use egui::{Color32, RichText, Ui, Vec2};
+use egui::{RichText, Ui, Vec2};
 use taskmgr_core::{Fps, FpsApp, FpsStatus, Ring, Snapshot};
 
 use crate::graph;
-
-pub const COLOR: Color32 = Color32::from_rgb(200, 50, 110);
 
 /// The sampler records frames only once the Performance tab has been opened: until then no
 /// DirectX app pays for the events.
@@ -84,11 +82,12 @@ impl State {
         let fps = &snap.fps;
         let app = self.current(fps);
         let right = app.map(|a| format!("{} (PID {})", a.name, a.pid)).unwrap_or_default();
-        super::performance::header(ui, "FPS", &right);
+        let color = ui_common::Resources::of(ui).fps;
+        super::performance::header(ui, "FPS", &right, color);
         let ring = app.map_or(empty(), |a| &a.history);
         let max = scale(ring.max());
         ui.label(RichText::new(format!("Frames per second over 60 seconds, scale {max:.0} FPS")).small().weak());
-        let g = graph::area(ui, big, ring, max, COLOR, true);
+        let g = graph::area(ui, big, ring, max, color, true);
         g.on_hover_text_at_pointer(match app {
             Some(a) => format!("{}: {:.0} FPS", a.name, a.stats.fps),
             None => "No app drawing".into(),

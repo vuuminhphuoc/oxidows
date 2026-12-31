@@ -3,15 +3,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
 use taskmgr_core::{
     ColumnTotals, ProcGroup, ProcessRow, Snapshot, SortKey, display_name, format_bits_per_sec, format_bytes, group_of,
     is_critical_process, sorted_view, type_label,
 };
 use taskmgr_sys::PriorityClass;
-use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, sort_header_total};
+use ui_common::{Palette, Resources, SortBy, theme};
 
 use crate::columns::{self, Fixed, TableColumn};
+use crate::commands::Commands;
 use crate::dialogs;
 use crate::icons::Icons;
 use crate::table::{self, Width};
@@ -95,6 +96,20 @@ impl TableColumn for PCol {
         }
     }
 
+    fn right(self) -> bool {
+        matches!(
+            self,
+            PCol::Pid
+                | PCol::Cpu
+                | PCol::Memory
+                | PCol::Disk
+                | PCol::Network
+                | PCol::Gpu
+                | PCol::Power
+                | PCol::PowerTrend
+        )
+    }
+
     fn from_key(k: &str) -> Option<Self> {
         match k {
             // As written by earlier versions.
@@ -128,12 +143,13 @@ impl PCol {
 
     fn width(self) -> Width {
         match self {
-            PCol::Status => Width::Exact(76.0),
-            PCol::Pid => Width::Exact(64.0),
-            PCol::Cpu => Width::Exact(64.0),
-            PCol::Memory | PCol::Disk | PCol::Network => Width::Exact(90.0),
-            PCol::Gpu => Width::Exact(60.0),
-            PCol::Power | PCol::PowerTrend => Width::Exact(96.0),
+            PCol::Status => Width::Exact(68.0),
+            PCol::Pid => Width::Exact(56.0),
+            PCol::Cpu => Width::Exact(52.0),
+            PCol::Memory | PCol::Disk | PCol::Network => Width::Exact(76.0),
+            PCol::Gpu => Width::Exact(48.0),
+            PCol::Power => Width::Exact(92.0),
+            PCol::PowerTrend => Width::Exact(130.0),
             PCol::Type => Width::Clip(120.0),
             PCol::ProcessName => Width::Clip(150.0),
             PCol::CommandLine => Width::Clip(260.0),
@@ -612,12 +628,13 @@ impl State {
         let mut toggle_group = None;
         let mut toggle_app = None;
         let cols = self.columns.clone();
-        let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+        let (pal, colors) = (Palette::of(ui), Resources::of(ui));
         let widths: Vec<Width> = std::iter::once(Width::Fill(200.0)).chain(cols.iter().map(|c| c.width())).collect();
-        table::show(ui, "processes", &widths, scroll_to_line, |t| {
-            t.header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
+        table::show(ui, "processes", &widths, table::HEAD_TOTAL, scroll_to_line, |t| {
+            t.header(table::HEAD_TOTAL, |mut h| {
                 h.col(|ui| {
-                    let resp = sort_header_total(ui, "Name", None, self.sort.arrow(SortKey::Name));
+                    let sorted = self.sort.arrow(SortKey::Name);
+                    let resp = table::Head { title: "Name", sorted, ..Default::default() }.show(ui);
                     if resp.clicked() {
                         clicked_sort = Some(SortKey::Name);
                     }
@@ -636,8 +653,14 @@ impl State {
                     }
                     .map(ColumnTotals::label);
                     h.col(|ui| {
-                        let resp =
-                            sort_header_total(ui, col.title(), total.as_deref(), self.sort.arrow(col.sort_key()));
+                        let resp = table::Head {
+                            title: col.title(),
+                            right: col.right(),
+                            total: total.as_deref(),
+                            sorted: self.sort.arrow(col.sort_key()),
+                            ..Default::default()
+                        }
+                        .show(ui);
                         if resp.clicked() {
                             clicked_sort = Some(col.sort_key());
                         }
@@ -653,13 +676,15 @@ impl State {
                         Line::Header(g, n) => {
                             let gi = g as usize;
                             row.col(|ui| {
+                                table::tight(ui);
                                 let icon = if self.collapsed[gi] {
                                     ui_common::Icon::ChevronRight
                                 } else {
                                     ui_common::Icon::ChevronDown
                                 };
                                 ui.label(RichText::new(icon.glyph()).font(ui_common::Icon::font(11.0)));
-                                ui.label(RichText::new(format!("{} ({n})", g.label())).strong());
+                                ui.label(RichText::new(g.label()).font(theme::semibold(theme::BODY)));
+                                ui.label(RichText::new(n.to_string()).color(pal.text_secondary));
                             });
                             for _ in 0..cols.len() {
                                 row.col(|_| {});
@@ -680,23 +705,24 @@ impl State {
                     let is_sel = self.selected.as_ref().is_some_and(|(pid, _)| *pid == p.pid);
                     row.set_selected(is_sel);
                     row.col(|ui| {
+                        table::tight(ui);
                         ui.add_space(indent);
                         match fold {
                             Some(n) if n > 0 => {
                                 let open = self.expanded.contains(&p.pid);
                                 let icon =
                                     if open { ui_common::Icon::ChevronDown } else { ui_common::Icon::ChevronRight };
-                                if ui
-                                    .small_button(RichText::new(icon.glyph()).font(ui_common::Icon::font(10.0)))
-                                    .clicked()
-                                {
+                                // As wide as the room an app without children leaves.
+                                ui.spacing_mut().button_padding.x = 4.0;
+                                let button = egui::Button::new(icon.sized(10.0)).small().frame_when_inactive(false);
+                                if ui.add(button.min_size(egui::vec2(18.0, 18.0))).clicked() {
                                     toggle_app = Some(p.pid);
                                 }
                                 self.icons.show(ui, p);
-                                ui.label(format!("{} ({})", display_name(p), n + 1)).on_hover_text(&p.name);
+                                table::name(ui, display_name(p), Some(n + 1)).on_hover_text(&p.name);
                             }
                             Some(_) => {
-                                ui.add_space(18.0);
+                                ui.add_space(26.0);
                                 self.icons.show(ui, p);
                                 ui.label(display_name(p)).on_hover_text(&p.name);
                             }
@@ -706,16 +732,6 @@ impl State {
                             }
                         }
                     });
-                    let paint_heat = |ui: &mut Ui, fraction: f32| {
-                        let r = ui.max_rect();
-                        ui.painter().rect_filled(r, 0.0, table::heat_color(ui.visuals().dark_mode, fraction));
-                        let cell_hovered = pointer_pos.is_some_and(|pos| r.y_range().contains(pos.y));
-                        if cell_hovered && !is_sel {
-                            ui.painter().rect_filled(r, 0.0, ui.visuals().widgets.hovered.bg_fill);
-                        } else if is_sel {
-                            ui.painter().rect_filled(r, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.4));
-                        }
-                    };
                     for &col in &cols {
                         row.col(|ui| match col {
                             PCol::Type => {
@@ -723,11 +739,12 @@ impl State {
                             }
                             PCol::Status => {
                                 ui.horizontal(|ui| {
+                                    table::tight(ui);
                                     if p.efficiency {
                                         ui.label(
                                             RichText::new(ui_common::Icon::Leaf.glyph())
                                                 .font(ui_common::Icon::font(12.0))
-                                                .color(Color32::from_rgb(60, 170, 90)),
+                                                .color(pal.success),
                                         )
                                         .on_hover_text("Efficiency mode");
                                     }
@@ -745,7 +762,7 @@ impl State {
                                 ui.label(&p.info.publisher);
                             }
                             PCol::Pid => {
-                                ui.label(p.pid.to_string());
+                                table::right(ui, p.pid.to_string());
                             }
                             PCol::ProcessName => {
                                 ui.label(&p.name);
@@ -754,53 +771,59 @@ impl State {
                                 ui.label(&p.info.command_line).on_hover_text(&p.info.command_line);
                             }
                             PCol::Cpu => {
-                                paint_heat(ui, p.cpu_pct / 100.0);
-                                ui.label(format!("{:.1}%", p.cpu_pct));
+                                let text = if p.cpu_pct < 0.05 { "0%".into() } else { format!("{:.1}%", p.cpu_pct) };
+                                table::number(ui, text, Some((colors.cpu, p.cpu_pct / 100.0)));
                             }
                             PCol::Memory => {
-                                paint_heat(ui, p.memory as f32 / mem_total * 8.0);
-                                ui.label(if percent {
+                                let text = if percent {
                                     format!("{:.1}%", p.memory as f32 * 100.0 / mem_total)
                                 } else {
                                     format_bytes(p.memory as f64)
-                                });
+                                };
+                                table::number(ui, text, Some((colors.memory, p.memory as f32 / mem_total * 8.0)));
                             }
                             PCol::Disk => {
-                                paint_heat(ui, (p.disk_bps / 10e6) as f32);
-                                ui.label(if percent {
+                                let text = if percent {
                                     format!("{:.1}%", disk_pct(p.disk_bps))
                                 } else {
                                     format!("{}/s", format_bytes(p.disk_bps))
-                                });
+                                };
+                                table::number(ui, text, Some((colors.disk, (p.disk_bps / 10e6) as f32)));
                             }
                             PCol::Network => {
                                 if net_on {
-                                    paint_heat(ui, (p.net_bps * 8.0 / 10e6) as f32);
-                                    ui.label(if percent {
+                                    let text = if percent {
                                         format!("{:.1}%", net_pct(p.net_bps))
                                     } else {
                                         format_bits_per_sec(p.net_bps)
-                                    });
+                                    };
+                                    let heat = (p.net_bps * 8.0 / 10e6) as f32;
+                                    table::number(ui, text, Some((colors.network, heat)));
                                 } else {
-                                    ui.label(RichText::new("-").weak()).on_hover_text(NET_HINT);
+                                    table::right(ui, RichText::new("-").color(pal.dim)).on_hover_text(NET_HINT);
                                 }
                             }
                             PCol::Gpu => {
-                                paint_heat(ui, p.gpu_pct / 100.0);
-                                ui.label(format!("{:.0}%", p.gpu_pct));
+                                table::number(ui, format!("{:.0}%", p.gpu_pct), Some((colors.gpu, p.gpu_pct / 100.0)));
                             }
                             PCol::GpuEngine => {
                                 ui.label(&p.gpu_engine);
                             }
                             PCol::Power => {
-                                paint_heat(ui, p.power / 25.0);
-                                ui.label(taskmgr_core::power_label(p.power))
-                                    .on_hover_text("Estimated from CPU, GPU, disk and network use");
+                                table::number(
+                                    ui,
+                                    taskmgr_core::power_label(p.power),
+                                    Some((colors.power, p.power / 25.0)),
+                                )
+                                .on_hover_text("Estimated from CPU, GPU, disk and network use");
                             }
                             PCol::PowerTrend => {
-                                paint_heat(ui, p.power_trend / 25.0);
-                                ui.label(taskmgr_core::power_label(p.power_trend))
-                                    .on_hover_text("Estimated from CPU, GPU, disk and network use");
+                                table::number(
+                                    ui,
+                                    taskmgr_core::power_label(p.power_trend),
+                                    Some((colors.power, p.power_trend / 25.0)),
+                                )
+                                .on_hover_text("Estimated from CPU, GPU, disk and network use");
                             }
                         });
                     }
@@ -832,21 +855,20 @@ impl State {
         before_cols != self.columns
     }
 
-    pub fn commands(&mut self, ui: &mut Ui, snap: &Snapshot) {
-        ui_common::command_menu(ui, ui_common::Icon::View, "View", "", |ui| {
-            ui_common::menu_check(ui, None, "Group by type", &mut self.group);
-        });
-        ui_common::command_separator(ui);
+    pub fn commands(&mut self, c: &mut Commands<'_>, snap: &Snapshot) {
         let can_action = self.selected.is_some();
-        if ui_common::command_button(ui, ui_common::Icon::Leaf, "Efficiency mode", can_action, "").clicked()
+        if c.button(ui_common::Icon::Close, "End task", can_action, "").clicked() {
+            self.end_selected(&snap.processes);
+        }
+        if c.button(ui_common::Icon::Leaf, "Efficiency mode", can_action, "").clicked()
             && let Some((pid, name)) = &self.selected
         {
             let eco = !taskmgr_sys::efficiency_mode(*pid).unwrap_or(false);
             request_efficiency(&self.status, *pid, name, eco, self.confirm_efficiency);
         }
-        if ui_common::command_button(ui, ui_common::Icon::Close, "End task", can_action, "").clicked() {
-            self.end_selected(&snap.processes);
-        }
+        c.menu(ui_common::Icon::View, "View", |ui| {
+            ui_common::menu_check(ui, None, "Group by type", &mut self.group);
+        });
     }
 
     pub fn set_group(&mut self, on: bool) {

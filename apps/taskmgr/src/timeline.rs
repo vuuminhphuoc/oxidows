@@ -7,17 +7,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{
-    Align2, Color32, FontFamily, FontId, Mesh, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui,
-    pos2, vec2,
+    Align2, Color32, FontId, Mesh, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use taskmgr_core::timeline::view::{self, Answer, AppUse, Busy, Gap, Query};
 use taskmgr_core::timeline::{AppDef, AppMinute, DAY, Level, Metric, SysMinute, clock, day_label, demo, relative_day};
 use taskmgr_core::{format_bits_per_sec, format_bytes};
 use taskmgr_sys::timeline::{Store, Writer, full_path, local_offset};
-use ui_common::{Palette, SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header, theme};
+use ui_common::theme::semibold;
+use ui_common::{Palette, Resources, SortBy, cmp_text};
 
+use crate::commands::Commands;
 use crate::recorder;
-use crate::table::{self, Width};
+use crate::table::{self, Width, number};
 
 /// Points of every app's trend line, at most one per minute.
 const TREND_POINTS: u32 = 120;
@@ -71,13 +72,14 @@ impl Col {
     /// The width of the column; of Name, the least it needs.
     fn width(self) -> f32 {
         match self {
-            Col::Name => 110.0,
+            Col::Name => 96.0,
             Col::Trend => 64.0,
-            Col::Cpu | Col::Peak => 54.0,
-            Col::Memory => 68.0,
-            Col::Disk => 74.0,
-            Col::Network => 78.0,
-            Col::Gpu => 50.0,
+            Col::Cpu => 44.0,
+            Col::Peak => 60.0,
+            Col::Memory => 70.0,
+            Col::Disk => 68.0,
+            Col::Network => 74.0,
+            Col::Gpu => 42.0,
         }
     }
 
@@ -396,23 +398,25 @@ impl State {
         self.end = (end < last).then_some(end);
     }
 
-    /// The state of recording, at the right of the page title.
-    pub fn commands(&mut self, ui: &mut Ui) -> Option<Action> {
-        let p = Palette::of(ui);
+    /// The state of recording, beside the page title.
+    pub fn commands(&mut self, c: &mut Commands<'_>) -> Option<Action> {
+        let p = Palette::of(c.ui);
         match recorder::state() {
-            recorder::State::Off => ui_common::command_button(ui, ui_common::Icon::Record, "Start recording", true, "")
+            recorder::State::Off => c
+                .button(ui_common::Icon::Record, "Start recording", true, "")
                 .clicked()
                 .then_some(Action::StartRecording),
             recorder::State::On => {
-                // Right to left: the label, then the dot before it.
-                ui.label("Recording").on_hover_text("Stop it under See more, or in Settings > Timeline");
-                let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 4.0, p.success);
+                let (dot, _) = c.ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                c.ui.painter().circle_filled(dot.center(), 4.0, p.success);
+                c.ui.label("Recording").on_hover_text("Stop it under See more, or in Settings > Timeline");
+                c.ui.add_space(4.0);
                 None
             }
             recorder::State::Failed(e) => {
-                ui.label(RichText::new("Not recording").color(p.danger)).on_hover_text(e);
-                ui.label(ui_common::Icon::Warning.sized(14.0).color(p.danger));
+                c.ui.label(ui_common::Icon::Warning.sized(14.0).color(p.danger));
+                c.ui.label(RichText::new("Not recording").color(p.danger)).on_hover_text(e);
+                c.ui.add_space(4.0);
                 None
             }
         }
@@ -429,17 +433,20 @@ impl State {
         self.keys(ui);
         let height = ui.available_height();
         let small = height < 430.0;
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         if !small {
             self.tiles(ui);
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         }
-        self.busy_row(ui);
-        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            self.span_buttons(ui);
+            ui.add_space(4.0);
+            self.busy(ui);
+        });
+        ui.add_space(2.0);
         self.chart(ui, (height * 0.32).clamp(80.0, 300.0));
+        self.overview(ui);
         ui.add_space(4.0);
-        self.range_row(ui);
-        ui.add_space(6.0);
         self.table_title(ui);
         self.table(ui);
         None
@@ -530,12 +537,12 @@ impl State {
 
     // ---- Busiest periods ----
 
-    fn busy_row(&mut self, ui: &mut Ui) {
+    fn busy(&mut self, ui: &mut Ui) {
         let p = Palette::of(ui);
         let mut pick = None;
         let today_only = self.span <= DAY;
         ui.horizontal(|ui| {
-            ui.set_min_height(26.0);
+            ui.set_min_height(28.0);
             ui.label(RichText::new("Busiest").color(p.text_secondary));
             if self.busy.is_empty() {
                 ui.label(RichText::new("nothing was close to its limit here").color(p.text_secondary));
@@ -586,7 +593,7 @@ impl State {
         let rect = Rect::from_min_max(outer.min + vec2(0.0, MARKS), outer.max - vec2(0.0, AXIS));
         let (from, to) = self.view();
         let scale = Scale { rect, from, minutes: (to - from + 1) as f32 };
-        let color = color_of(self.metric);
+        let color = color_of(ui, self.metric);
         let n = ((rect.width() / 2.0) as usize).clamp(1, (to - from + 1) as usize);
         let points = view::buckets(&self.rows, from, to, n, self.metric);
         let max = if self.metric == Metric::Network {
@@ -596,17 +603,12 @@ impl State {
         };
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, p.content);
-        let line = Stroke::new(1.0, color.gamma_multiply(0.18));
+        let line = Stroke::new(1.0, p.divider);
         for i in 1..4 {
             let y = rect.top() + rect.height() * i as f32 / 4.0;
             painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], line);
         }
         let ticks = self.ticks(from, to);
-        for (m, _) in &ticks {
-            let x = scale.left_of(*m);
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], line);
-        }
         let gaps = view::gaps(&self.rows, from, to, self.now);
         for g in &gaps {
             self.paint_gap(ui, &scale, g);
@@ -642,7 +644,7 @@ impl State {
                 }
             }
         }
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, color), StrokeKind::Inside);
+        painter.rect_stroke(rect, 4.0, line, StrokeKind::Inside);
         let small = FontId::proportional(11.0);
         let title = match self.metric {
             Metric::Network => "Network, average and peak".to_string(),
@@ -781,13 +783,7 @@ impl State {
         let p = Palette::of(ui);
         let r = Rect::from_x_y_ranges(x0..=x1, scale.rect.y_range()).intersect(scale.rect);
         let painter = ui.painter_at(r);
-        painter.rect_filled(r, 0.0, p.hover.gamma_multiply(0.45));
-        let h = r.height();
-        let mut x = r.left() - h;
-        while x < r.right() {
-            painter.line_segment([pos2(x, r.bottom()), pos2(x + h, r.top())], Stroke::new(1.0, p.divider));
-            x += 9.0;
-        }
+        painter.rect_filled(r, 0.0, p.hover);
         let name = painter.layout_no_wrap(g.kind.label().into(), FontId::proportional(12.0), p.text_secondary);
         let times = format!("{} to {}", clock(self.local(g.from)), clock(self.local(g.to + 1)));
         let times = painter.layout_no_wrap(times, FontId::proportional(11.0), p.text_secondary);
@@ -799,7 +795,6 @@ impl State {
         let two = g.to - g.from < DAY && g.kind != view::GapKind::NoData;
         let size = vec2(w + 12.0, name.size().y + if two { times.size().y } else { 0.0 } + 6.0);
         let back = Rect::from_center_size(r.center(), size);
-        painter.rect_filled(back, 4.0, p.content);
         painter.galley(pos2(back.center().x - name.size().x / 2.0, back.top() + 3.0), name.clone(), p.text_secondary);
         if two {
             let at = pos2(back.center().x - times.size().x / 2.0, back.top() + 3.0 + name.size().y);
@@ -822,69 +817,63 @@ impl State {
 
     // ---- Range buttons and the overview ----
 
-    fn range_row(&mut self, ui: &mut Ui) {
+    fn span_buttons(&mut self, ui: &mut Ui) {
+        let labels: Vec<&str> = SPANS.iter().map(|s| s.0).collect();
+        let at = SPANS.iter().position(|s| s.1 == self.span);
+        let Some(i) = segmented(ui, "timeline_span", &labels, at) else { return };
+        // Stay around what is being looked at.
+        let around = match self.selection {
+            Selection::Moment(m) => Some(m),
+            Selection::Range(a, b) => Some(a + (b - a) / 2),
+            Selection::Latest | Selection::Visible => self.end.map(|e| e.saturating_sub(self.span / 2)),
+        };
+        self.span = SPANS[i].1;
+        match around {
+            Some(m) => self.show_around(m),
+            None => self.end = None,
+        }
+    }
+
+    /// All that is recorded, with the part the chart shows marked on it.
+    fn overview(&mut self, ui: &mut Ui) {
         let p = Palette::of(ui);
-        ui.horizontal(|ui| {
-            let mut pick = None;
-            let labels: Vec<&str> = SPANS.iter().map(|s| s.0).collect();
-            let at = SPANS.iter().position(|s| s.1 == self.span);
-            if let Some(i) = segmented(ui, "timeline_span", &labels, at) {
-                pick = Some(SPANS[i].1);
-            }
-            if let Some(span) = pick {
-                // Stay around what is being looked at.
-                let around = match self.selection {
-                    Selection::Moment(m) => Some(m),
-                    Selection::Range(a, b) => Some(a + (b - a) / 2),
-                    Selection::Latest | Selection::Visible => self.end.map(|e| e.saturating_sub(self.span / 2)),
-                };
-                self.span = span;
-                match around {
-                    Some(m) => self.show_around(m),
-                    None => self.end = None,
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(60.0), 24.0), Sense::click_and_drag());
+        let first = self.rows.first().map_or(self.now, |m| m.minute);
+        let to = self.now;
+        let from = first.min(to.saturating_sub(30 * DAY)).max(to.saturating_sub(90 * DAY));
+        let scale = Scale { rect, from, minutes: (to - from + 1) as f32 };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, p.chrome);
+        let n = (rect.width() / 3.0) as usize;
+        let points = view::buckets(&self.rows, from, to, n, self.metric);
+        let max = match self.metric {
+            Metric::Network => nice_max(points.iter().flatten().map(|l| l.avg).fold(0.0, f32::max)),
+            _ => 100.0,
+        };
+        let flat: Vec<Option<Level>> =
+            points.into_iter().map(|l| l.map(|l| Level { avg: l.avg, peak: l.avg })).collect();
+        paint_levels(&painter, rect.shrink2(vec2(0.0, 3.0)), &flat, max, color_of(ui, self.metric));
+        let (a, b) = self.view();
+        let (x0, x1) = (scale.left_of(a), scale.left_of(b + 1));
+        let window = Rect::from_x_y_ranges(x0.min(x1 - 6.0).max(rect.left())..=x1.min(rect.right()), rect.y_range());
+        painter.rect_filled(window, 3.0, p.accent.gamma_multiply(0.22));
+        painter.rect_stroke(window, 3.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, p.divider), StrokeKind::Inside);
+        if (resp.clicked() || resp.dragged())
+            && let Some(at) = resp.interact_pointer_pos()
+        {
+            self.show_around(scale.minute_at(at.x));
+            if let Selection::Moment(m) = self.selection {
+                let (a, b) = self.view();
+                if !(a..=b).contains(&m) {
+                    self.selection = Selection::Visible;
                 }
             }
-            ui.add_space(8.0);
-            let (rect, resp) =
-                ui.allocate_exact_size(vec2(ui.available_width().max(60.0), 28.0), Sense::click_and_drag());
-            let first = self.rows.first().map_or(self.now, |m| m.minute);
-            let to = self.now;
-            let from = first.min(to.saturating_sub(30 * DAY)).max(to.saturating_sub(90 * DAY));
-            let scale = Scale { rect, from, minutes: (to - from + 1) as f32 };
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 4.0, p.chrome);
-            let n = (rect.width() / 3.0) as usize;
-            let points = view::buckets(&self.rows, from, to, n, self.metric);
-            let max = match self.metric {
-                Metric::Network => nice_max(points.iter().flatten().map(|l| l.avg).fold(0.0, f32::max)),
-                _ => 100.0,
-            };
-            let flat: Vec<Option<Level>> =
-                points.into_iter().map(|l| l.map(|l| Level { avg: l.avg, peak: l.avg })).collect();
-            paint_levels(&painter, rect.shrink2(vec2(0.0, 3.0)), &flat, max, color_of(self.metric));
-            let (a, b) = self.view();
-            let (x0, x1) = (scale.left_of(a), scale.left_of(b + 1));
-            let window =
-                Rect::from_x_y_ranges(x0.min(x1 - 6.0).max(rect.left())..=x1.min(rect.right()), rect.y_range());
-            painter.rect_filled(window, 3.0, p.accent.gamma_multiply(0.22));
-            painter.rect_stroke(window, 3.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
-            painter.rect_stroke(rect, 4.0, Stroke::new(1.0, p.divider), StrokeKind::Inside);
-            if (resp.clicked() || resp.dragged())
-                && let Some(at) = resp.interact_pointer_pos()
-            {
-                self.show_around(scale.minute_at(at.x));
-                if let Selection::Moment(m) = self.selection {
-                    let (a, b) = self.view();
-                    if !(a..=b).contains(&m) {
-                        self.selection = Selection::Visible;
-                    }
-                }
-            }
-            let hover = resp.hover_pos().map(|at| scale.minute_at(at.x));
-            if let Some(m) = hover {
-                resp.on_hover_text_at_pointer(self.when(m));
-            }
-        });
+        }
+        let hover = resp.hover_pos().map(|at| scale.minute_at(at.x));
+        if let Some(m) = hover {
+            resp.on_hover_text_at_pointer(self.when(m));
+        }
     }
 
     // ---- Table ----
@@ -935,11 +924,11 @@ impl State {
             &mut cols,
             Col::of(self.metric),
             ui.available_width() - ui.spacing().scroll.allocated_width(),
-            ui.spacing().item_spacing.x,
+            table::GAP,
         );
         let others = self.filter.trim().is_empty() && self.answer.others.count > 0;
         let mem_total = self.rows.last().map_or(0.0, |m| m.mem_total_mb).max(1.0);
-        let color = color_of(self.metric);
+        let (color, colors) = (color_of(ui, self.metric), Resources::of(ui));
 
         let cursor = self.app.as_ref().and_then(|d| apps.iter().position(|a| *a.def == *d));
         let mut scroll_to = None;
@@ -954,15 +943,17 @@ impl State {
             Metric::Network => Metric::Cpu,
             m => m,
         };
-        table::show(ui, "timeline", &widths, None, |mut t| {
+        table::show(ui, "timeline", &widths, table::HEAD, None, |mut t| {
             if let Some(i) = scroll_to {
                 t = t.scroll_to_row(i, None);
             }
             t.resizable(false)
-                .header(SORT_HEADER_HEIGHT, |mut h| {
+                .header(table::HEAD, |mut h| {
                     for &c in &cols {
                         h.col(|ui| {
-                            let r = sort_header(ui, c.title(), self.sort.arrow(c));
+                            let right = !matches!(c, Col::Name | Col::Trend);
+                            let (title, sorted) = (c.title(), self.sort.arrow(c));
+                            let r = table::Head { title, right, sorted, ..Default::default() }.show(ui);
                             let r = match c {
                                 Col::Trend => {
                                     r.on_hover_text(format!("{} over the time in the chart", self.metric.label()))
@@ -977,7 +968,7 @@ impl State {
                     }
                 })
                 .body(|body| {
-                    body.rows(table::ROW_TALL, apps.len() + usize::from(others), |mut row| {
+                    body.rows(table::ROW, apps.len() + usize::from(others), |mut row| {
                         let app = apps.get(row.index());
                         let used = app.map_or(&self.answer.others, |a| &a.used);
                         row.set_selected(app.is_some_and(|a| self.app.as_ref() == Some(&*a.def)));
@@ -985,8 +976,12 @@ impl State {
                             row.col(|ui| match c {
                                 Col::Name => match app {
                                     Some(a) => {
-                                        self.icons.show_path(ui, &full_path(&a.def.path));
-                                        app_name(ui, a, used.count);
+                                        table::tight(ui);
+                                        let path = full_path(&a.def.path);
+                                        self.icons.show_path(ui, &path);
+                                        let count = (used.count > 1).then_some(usize::from(used.count));
+                                        let tip = [a.def.name.as_str(), &path].join("\n");
+                                        table::name(ui, &a.def.name, count).on_hover_text(tip.trim_end());
                                     }
                                     None => {
                                         ui.add_space(crate::icons::SIZE + 10.0);
@@ -999,24 +994,31 @@ impl State {
                                         sparkline(ui, &a.trend, color);
                                     }
                                 }
-                                Col::Cpu => number(ui, percent(used.cpu.avg), used.cpu.avg / 100.0),
+                                Col::Cpu => {
+                                    number(ui, percent(used.cpu.avg), Some((colors.cpu, used.cpu.avg / 100.0)));
+                                }
                                 Col::Peak if app.is_none() => {}
                                 Col::Peak => {
                                     let v = peak_of.of_app(used).peak;
-                                    number(ui, app_text(peak_of, v), 0.0);
+                                    number(ui, app_text(peak_of, v), None);
                                 }
-                                Col::Memory => number(
-                                    ui,
-                                    app_text(Metric::Memory, used.mem_mb.avg),
-                                    used.mem_mb.avg / mem_total * 4.0,
-                                ),
-                                Col::Disk => number(
-                                    ui,
-                                    app_text(Metric::Disk, used.disk.avg),
-                                    used.disk.avg / (30.0 * MB as f32),
-                                ),
-                                Col::Network => number(ui, app_text(Metric::Network, used.net), used.net * 8.0 / 50e6),
-                                Col::Gpu => number(ui, percent(used.gpu.avg), used.gpu.avg / 100.0),
+                                Col::Memory => {
+                                    let v = used.mem_mb.avg;
+                                    let heat = (colors.memory, v / mem_total * 4.0);
+                                    number(ui, app_text(Metric::Memory, v), Some(heat));
+                                }
+                                Col::Disk => {
+                                    let v = used.disk.avg;
+                                    let heat = (colors.disk, v / (30.0 * MB as f32));
+                                    number(ui, app_text(Metric::Disk, v), Some(heat));
+                                }
+                                Col::Network => {
+                                    let heat = (colors.network, used.net * 8.0 / 50e6);
+                                    number(ui, app_text(Metric::Network, used.net), Some(heat));
+                                }
+                                Col::Gpu => {
+                                    number(ui, percent(used.gpu.avg), Some((colors.gpu, used.gpu.avg / 100.0)));
+                                }
                             });
                         }
                         let resp = row.response();
@@ -1103,24 +1105,6 @@ fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> st
     ui.painter().layout_job(job)
 }
 
-/// An app's name and its number of processes. A long name is shortened, never the number.
-fn app_name(ui: &mut Ui, a: &AppUse, count: u16) {
-    let p = Palette::of(ui);
-    let font = FontId::proportional(theme::BODY);
-    let count = (count > 1).then(|| ui.painter().layout_no_wrap(count.to_string(), font.clone(), p.text_secondary));
-    let taken = count.as_ref().map_or(0.0, |g| g.size().x + ui.spacing().item_spacing.x);
-    let name = one_line(ui, &a.def.name, font, p.text, ui.available_width() - taken);
-    let path = full_path(&a.def.path);
-    let tip = if path.is_empty() { a.def.name.clone() } else { format!("{}\n{path}", a.def.name) };
-    let (rect, resp) = ui.allocate_exact_size(name.size(), Sense::hover());
-    ui.painter().galley(rect.min, name, p.text);
-    resp.on_hover_text(tip);
-    if let Some(g) = count {
-        let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-        ui.painter().galley(rect.min, g, p.text_secondary);
-    }
-}
-
 /// Minutes to pixels.
 struct Scale {
     rect: Rect,
@@ -1144,19 +1128,15 @@ impl Scale {
     }
 }
 
-fn color_of(m: Metric) -> Color32 {
-    use crate::performance::{CPU, DISK, GPU, MEM, NET};
+fn color_of(ui: &Ui, m: Metric) -> Color32 {
+    let c = Resources::of(ui);
     match m {
-        Metric::Cpu => CPU,
-        Metric::Memory => MEM,
-        Metric::Disk => DISK,
-        Metric::Network => NET,
-        Metric::Gpu => GPU,
+        Metric::Cpu => c.cpu,
+        Metric::Memory => c.memory,
+        Metric::Disk => c.disk,
+        Metric::Network => c.network,
+        Metric::Gpu => c.gpu,
     }
-}
-
-fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(ui_common::SEMIBOLD.into()))
 }
 
 fn y_of(rect: Rect, v: f32, max: f32) -> f32 {
@@ -1241,19 +1221,6 @@ fn sparkline(ui: &mut Ui, points: &[Option<f32>], color: Color32) {
     paint_levels(&ui.painter_at(rect), rect.shrink2(vec2(0.0, 1.0)), &levels, max, color);
 }
 
-/// A table figure on its heat: the more, the stronger. Zero is dimmed and has none, so the apps
-/// that did something stand out.
-fn number(ui: &mut Ui, text: String, fraction: f32) {
-    let p = Palette::of(ui);
-    let zero = text.starts_with("0 ") || text == "0%";
-    if !zero && fraction > 0.0 {
-        let r = ui.max_rect().expand2(ui.spacing().item_spacing * 0.5);
-        ui.painter().rect_filled(r, 0.0, table::heat_color(ui.visuals().dark_mode, fraction));
-    }
-    let color = if zero { theme::mix(p.content, p.text_secondary, 0.5) } else { p.text };
-    ui.label(RichText::new(text).color(color));
-}
-
 fn percent(v: f32) -> String {
     if v < 0.05 {
         "0%".into()
@@ -1300,37 +1267,32 @@ fn nice_max(v: f32) -> f32 {
     (step * mag / 8.0) as f32
 }
 
+/// One figure of the chosen moment: the resource in its colour and how much of it was used. The
+/// rest of what is known is in the hint.
 fn tile(ui: &mut Ui, w: f32, m: Metric, value: &str, sub: &str, on: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
+    // Too narrow for "Network" and "123.4 Mbps" on one line: the figure goes below the name.
+    let stacked = w < 152.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, if stacked { 44.0 } else { 34.0 }), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let p = Palette::of(ui);
-    let base = theme::mix(p.content, p.hover, 0.75);
-    let fill = if on {
-        p.selected
-    } else if resp.hovered() {
-        p.hover
-    } else {
-        base
+    let (fill, line) = match on {
+        true => (p.selected, p.accent),
+        false if resp.hovered() => (p.hover, p.divider),
+        false => (Color32::TRANSPARENT, p.divider),
     };
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, fill);
-    if on {
-        let bar = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 1.5), vec2(24.0, 3.0));
-        painter.rect_filled(bar, 1.5, p.accent);
-    }
-    let left = rect.left() + 10.0;
-    let dot = Rect::from_min_size(pos2(left, rect.top() + 9.0), vec2(8.0, 8.0));
-    painter.rect_filled(
-        dot,
-        2.0,
-        theme::mix(color_of(m), Color32::WHITE, if ui.visuals().dark_mode { 0.2 } else { 0.0 }),
-    );
-    let small = FontId::proportional(11.5);
-    painter.text(pos2(left + 14.0, rect.top() + 5.0), Align2::LEFT_TOP, m.label(), small.clone(), p.text_secondary);
-    painter.text(pos2(left, rect.top() + 20.0), Align2::LEFT_TOP, value, semibold(15.5), p.text);
-    painter.text(pos2(left, rect.top() + 41.0), Align2::LEFT_TOP, sub, small, p.text_secondary);
+    painter.rect(rect, 6.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(10.0, 0.0));
+    let (name_at, value_at, align) = if stacked {
+        let (x, y) = (inner.left(), rect.center().y);
+        (pos2(x, y - 9.0), pos2(x, y + 9.0), Align2::LEFT_CENTER)
+    } else {
+        (inner.left_center(), inner.right_center(), Align2::RIGHT_CENTER)
+    };
+    painter.text(name_at, Align2::LEFT_CENTER, m.label(), semibold(12.5), color_of(ui, m));
+    painter.text(value_at, align, value, semibold(14.5), p.text);
     resp.on_hover_text(format!("{}: {value}, {sub}", m.label()))
 }
 
@@ -1350,11 +1312,11 @@ fn chip(ui: &mut Ui, time: &str, what: &str, on: bool, keep: f32, clicked: impl 
     } else if resp.hovered() {
         p.hover
     } else {
-        theme::mix(p.content, p.hover, 0.75)
+        Color32::TRANSPARENT
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, fill);
-    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, if on { p.accent } else { p.divider }), StrokeKind::Inside);
+    painter.rect_filled(rect, 13.0, fill);
+    painter.rect_stroke(rect, 13.0, Stroke::new(1.0, if on { p.accent } else { p.divider }), StrokeKind::Inside);
     let mark = Rect::from_center_size(pos2(rect.left() + 10.5, rect.center().y), vec2(3.0, 12.0));
     painter.rect_filled(mark, 1.5, p.warning);
     let x = rect.left() + 18.0;
@@ -1375,8 +1337,8 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], on: Option<usize>) -> Optio
     let galleys: Vec<_> =
         labels.iter().map(|l| ui.painter().layout_no_wrap((*l).to_string(), font.clone(), p.text)).collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 18.0).collect();
-    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), 26.0), Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, theme::mix(p.content, p.hover, 0.5));
+    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), 28.0), Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, p.hover);
     let mut x = rect.left();
     let mut out = None;
     for (i, (g, w)) in galleys.into_iter().zip(widths).enumerate() {
@@ -1384,16 +1346,15 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], on: Option<usize>) -> Optio
         x += w;
         let resp = ui.interact(r, ui.id().with((id, i)), Sense::click());
         if on == Some(i) {
-            ui.painter().rect_filled(r, 4.0, p.selected);
+            ui.painter().rect(r.shrink(2.0), 4.0, p.content, Stroke::new(1.0, p.divider), StrokeKind::Inside);
         } else if resp.hovered() {
-            ui.painter().rect_filled(r, 4.0, p.hover);
+            ui.painter().rect_filled(r.shrink(2.0), 4.0, p.divider);
         }
         ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
         if resp.clicked() {
             out = Some(i);
         }
     }
-    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, p.divider), StrokeKind::Inside);
     out
 }
 
@@ -1412,13 +1373,13 @@ mod tests {
     fn narrow_windows_keep_every_column_reachable() {
         let fit = |network: bool, room: f32| {
             let mut v: Vec<Col> = Col::ALL.into_iter().filter(|c| *c != Col::Network || network).collect();
-            fit_columns(&mut v, Col::Network, room, 8.0);
+            fit_columns(&mut v, Col::Network, room, table::GAP);
             v
         };
         assert_eq!(fit(false, 600.0).len(), 7);
-        // The narrowest window (560 px) leaves about 480.
-        assert_eq!(fit(false, 480.0), [Col::Name, Col::Cpu, Col::Peak, Col::Memory, Col::Disk, Col::Gpu]);
-        assert_eq!(fit(true, 480.0), [Col::Name, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu]);
+        // What the narrowest window (560 px) leaves.
+        assert_eq!(fit(false, 478.0), [Col::Name, Col::Cpu, Col::Peak, Col::Memory, Col::Disk, Col::Gpu]);
+        assert_eq!(fit(true, 478.0), [Col::Name, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu]);
         assert_eq!(fit(true, 700.0).len(), 8);
         // The column of the chosen figure is never the one to go.
         assert!(fit(true, 100.0).contains(&Col::Network));

@@ -5,13 +5,14 @@ use std::cmp::Ordering;
 
 use crate::Status;
 use crate::columns::{self, Fixed, TableColumn};
+use crate::commands::Commands;
 use crate::dialogs;
 use crate::icons::Icons;
 use crate::processes::{NET_HINT, process_row_menu, request_end};
 use crate::table::{self, Width};
 use egui::{RichText, Stroke, Ui, pos2};
 use taskmgr_core::{ProcessRow, Snapshot, format_bits_per_sec, format_bytes, priority_label};
-use ui_common::{SORT_HEADER_HEIGHT, SortBy, sort_header_drag};
+use ui_common::{Palette, SortBy};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Col {
@@ -200,6 +201,10 @@ impl TableColumn for Col {
             Col::PackageName => "Package name",
         }
     }
+
+    fn right(self) -> bool {
+        self.descending_first() || matches!(self, Col::Pid | Col::ParentPid | Col::Session)
+    }
 }
 
 impl Col {
@@ -303,6 +308,7 @@ impl Col {
         let dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
         let text = match self {
             Col::Name => {
+                table::tight(ui);
                 icons.show(ui, p);
                 p.name.clone()
             }
@@ -326,7 +332,7 @@ impl Col {
             Col::IoRead => format_bytes(p.io_read_bytes as f64),
             Col::IoWrite => format_bytes(p.io_write_bytes as f64),
             Col::Network if !net_on => {
-                ui.label(RichText::new("-").weak()).on_hover_text(NET_HINT);
+                table::right(ui, RichText::new("-").color(Palette::of(ui).dim)).on_hover_text(NET_HINT);
                 return;
             }
             Col::Network => format_bits_per_sec(p.net_bps),
@@ -367,7 +373,13 @@ impl Col {
             Col::PowerThrottling => dash(&p.info.power_throttling),
             Col::PackageName => dash(&p.info.package_name),
         };
-        ui.label(text);
+        if self.descending_first() {
+            table::number(ui, text, None);
+        } else if self.right() {
+            table::right(ui, text);
+        } else {
+            ui.label(text);
+        }
     }
 }
 
@@ -425,13 +437,13 @@ impl State {
         }
     }
 
-    pub fn commands(&mut self, ui: &mut Ui, snap: &Snapshot) {
-        if ui_common::command_button(ui, ui_common::Icon::Settings, "Select columns", true, "").clicked() {
-            self.picking = true;
-        }
+    pub fn commands(&mut self, c: &mut Commands<'_>, snap: &Snapshot) {
         let can_end = self.selected.is_some();
-        if ui_common::command_button(ui, ui_common::Icon::Close, "End task", can_end, "").clicked() {
+        if c.button(ui_common::Icon::Close, "End task", can_end, "").clicked() {
             self.end_selected(&snap.processes);
+        }
+        if c.button(ui_common::Icon::Settings, "Select columns", true, "").clicked() {
+            self.picking = true;
         }
     }
 
@@ -477,11 +489,12 @@ impl State {
         let scroll_to = self.scroll_to.take().and_then(|pid| view.iter().position(|p| p.pid == pid));
         let widths = table::fill_last(cols.iter().map(|c| c.width()));
         let mut header_rects: Vec<(usize, egui::Rect)> = Vec::new();
-        table::show(ui, "details", &widths, scroll_to, |t| {
-            t.header(SORT_HEADER_HEIGHT, |mut h| {
+        table::show(ui, "details", &widths, table::HEAD, scroll_to, |t| {
+            t.header(table::HEAD, |mut h| {
                 for (col_idx, &c) in cols.iter().enumerate() {
                     h.col(|ui| {
-                        let resp = sort_header_drag(ui, c.header(), self.sort.arrow(c));
+                        let (title, right, sorted) = (c.header(), c.right(), self.sort.arrow(c));
+                        let resp = table::Head { title, right, sorted, drag: true, ..Default::default() }.show(ui);
                         header_rects.push((col_idx, resp.rect));
                         // Name stays first, as in Task Manager.
                         if resp.drag_started() && col_idx > 0 {
@@ -504,7 +517,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(table::ROW_DENSE, view.len(), |mut row| {
+                body.rows(table::ROW, view.len(), |mut row| {
                     let p = view[row.index()];
                     row.set_selected(self.selected.as_ref().is_some_and(|(pid, _)| *pid == p.pid));
                     for &c in &cols {
@@ -539,7 +552,7 @@ impl State {
                 if dest != from_idx
                     && let Some(x) = drop_x
                 {
-                    let p = ui_common::Palette::of(ui);
+                    let p = Palette::of(ui);
                     let header_top = header_rects.first().map_or(0.0, |r| r.1.top());
                     let header_bottom = header_rects.first().map_or(0.0, |r| r.1.bottom());
                     let painter = ui.painter();

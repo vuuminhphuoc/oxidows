@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use egui::{RichText, Ui};
 use taskmgr_core::{AppHistory, AppUsage, format_bytes, format_ole_date};
-use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
+use ui_common::{SortBy, cmp_text};
 
 use crate::columns::{self, Fixed, TableColumn};
+use crate::commands::Commands;
 use crate::details::format_cpu_time;
 use crate::table::{self, Width};
 
@@ -57,6 +58,10 @@ impl TableColumn for Col {
             Col::Upload => "Uploads",
             Col::Download => "Downloads",
         }
+    }
+
+    fn right(self) -> bool {
+        self != Col::Name
     }
 }
 
@@ -211,16 +216,8 @@ impl State {
         }
     }
 
-    pub fn commands(&mut self, ui: &mut Ui) {
-        if ui_common::command_button(
-            ui,
-            ui_common::Icon::Delete,
-            "Delete usage history",
-            true,
-            "Start counting from now",
-        )
-        .clicked()
-        {
+    pub fn commands(&mut self, c: &mut Commands<'_>) {
+        if c.button(ui_common::Icon::Delete, "Delete usage history", true, "Start counting from now").clicked() {
             self.delete_history();
         }
     }
@@ -281,13 +278,14 @@ impl State {
                     scroll_to = Some(new_i);
                 }
                 let cols = self.columns.clone();
-                let mut widths = vec![Width::Exact(110.0); cols.len()];
+                let mut widths = vec![Width::Exact(120.0); cols.len()];
                 widths[0] = Width::Fill(220.0);
-                table::show(ui, "history", &widths, scroll_to, |t| {
-                    t.header(SORT_HEADER_HEIGHT, |mut hd| {
+                table::show(ui, "history", &widths, table::HEAD, scroll_to, |t| {
+                    t.header(table::HEAD, |mut hd| {
                         for &c in &cols {
                             hd.col(|ui| {
-                                let resp = sort_header(ui, c.title(), self.sort.arrow(c));
+                                let (title, right, sorted) = (c.title(), c.right(), self.sort.arrow(c));
+                                let resp = table::Head { title, right, sorted, ..Default::default() }.show(ui);
                                 if resp.clicked() {
                                     clicked = Some(c);
                                 }
@@ -305,19 +303,19 @@ impl State {
                                         ui.label(&a.name);
                                     }
                                     Col::Cpu => {
-                                        ui.label(format_cpu_time(a.cpu_time_100ns));
+                                        table::number(ui, format_cpu_time(a.cpu_time_100ns), None);
                                     }
                                     Col::Network => {
-                                        ui.label(format_bytes((a.bytes_sent + a.bytes_received) as f64));
+                                        table::number(ui, format_bytes((a.bytes_sent + a.bytes_received) as f64), None);
                                     }
                                     Col::Metered => {
-                                        ui.label(format_bytes(a.metered_bytes as f64));
+                                        table::number(ui, format_bytes(a.metered_bytes as f64), None);
                                     }
                                     Col::Upload => {
-                                        ui.label(format_bytes(a.bytes_sent as f64));
+                                        table::number(ui, format_bytes(a.bytes_sent as f64), None);
                                     }
                                     Col::Download => {
-                                        ui.label(format_bytes(a.bytes_received as f64));
+                                        table::number(ui, format_bytes(a.bytes_received as f64), None);
                                     }
                                 });
                             }

@@ -22,6 +22,10 @@ pub trait TableColumn: Copy + PartialEq + 'static {
     /// Its name in the settings file.
     fn key(self) -> &'static str;
     fn title(self) -> &'static str;
+    /// Whether it holds figures, which stand at the right.
+    fn right(self) -> bool {
+        false
+    }
 
     fn from_key(k: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|c| c.key() == k)
