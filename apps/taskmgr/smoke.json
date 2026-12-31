@@ -86,9 +86,39 @@
       }
     },
     {
-      "name": "timeline-recording",
+      "name": "timeline-empty",
+      "env": {
+        "OXI_TASKMGR_TAB": "timeline"
+      }
+    },
+    {
+      "name": "timeline",
+      "env": {
+        "OXI_TASKMGR_TAB": "timeline",
+        "OXI_TASKMGR_TIMELINE_DEMO": "1"
+      },
+      "settle": 8
+    },
+    {
+      "name": "timeline-narrow",
+      "env": {
+        "OXI_TASKMGR_TAB": "timeline",
+        "OXI_TASKMGR_TIMELINE_DEMO": "1",
+        "OXI_TASKMGR_SIZE": "560x700"
+      },
+      "settle": 8
+    },
+    {
+      "name": "settings-narrow",
       "env": {
         "OXI_TASKMGR_TAB": "settings",
+        "OXI_TASKMGR_SIZE": "560x700"
+      }
+    },
+    {
+      "name": "timeline-recording",
+      "env": {
+        "OXI_TASKMGR_TAB": "timeline",
         "OXI_TASKMGR_TIMELINE": "1",
         "OXI_TASKMGR_TIMELINE_DIR": "timeline-smoke"
       },

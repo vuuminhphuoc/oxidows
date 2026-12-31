@@ -2,6 +2,7 @@
 //! once a minute a row goes to today's file. Off until the user turns it on.
 
 use std::io;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,8 @@ use taskmgr_core::Snapshot;
 use taskmgr_core::timeline::{Collector, Row};
 use taskmgr_sys::timeline::{Store, Writer, default_dir, profile_dir};
 
+/// The last minute written (UTC), so a page showing the history knows when to read again.
+static LAST_MINUTE: AtomicU32 = AtomicU32::new(0);
 static RECORDER: Mutex<Recorder> = Mutex::new(Recorder::off());
 
 struct Recorder {
@@ -64,6 +67,10 @@ pub fn state() -> State {
     }
 }
 
+pub fn last_minute() -> u32 {
+    LAST_MINUTE.load(Ordering::Relaxed)
+}
+
 /// Every snapshot, from the sampler thread. Does nothing while recording is off.
 pub fn sample(snap: &Snapshot) {
     let mut r = recorder();
@@ -97,6 +104,7 @@ pub fn delete_history() -> io::Result<()> {
     if let Some(w) = &mut r.writer {
         w.close_day();
     }
+    LAST_MINUTE.store(0, Ordering::Relaxed);
     store().map_or(Ok(()), |s| s.delete_all())
 }
 
@@ -129,7 +137,10 @@ impl Recorder {
         }
         (self.samples, self.spent) = (0, Duration::ZERO);
         match result {
-            Ok(_) => self.error = None,
+            Ok(_) => {
+                self.error = None;
+                LAST_MINUTE.store(row.sys.minute, Ordering::Relaxed);
+            }
             // Tried again with the next minute: the disk may have room, or the other copy may be gone.
             Err(e) => self.error = Some(e.to_string()),
         }

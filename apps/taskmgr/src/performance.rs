@@ -10,13 +10,13 @@ use taskmgr_core::{
 
 use crate::graph;
 
-const CPU: Color32 = Color32::from_rgb(17, 125, 187);
-const MEM: Color32 = Color32::from_rgb(139, 18, 174);
-const DISK: Color32 = Color32::from_rgb(77, 166, 12);
+pub const CPU: Color32 = Color32::from_rgb(17, 125, 187);
+pub const MEM: Color32 = Color32::from_rgb(139, 18, 174);
+pub const DISK: Color32 = Color32::from_rgb(77, 166, 12);
 const DISK_WRITE: Color32 = Color32::from_rgb(40, 110, 8);
-const NET: Color32 = Color32::from_rgb(167, 79, 1);
+pub const NET: Color32 = Color32::from_rgb(167, 79, 1);
 const NET_TX: Color32 = Color32::from_rgb(220, 140, 40);
-const GPU: Color32 = Color32::from_rgb(10, 140, 120);
+pub const GPU: Color32 = Color32::from_rgb(10, 140, 120);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum CpuViewMode {
