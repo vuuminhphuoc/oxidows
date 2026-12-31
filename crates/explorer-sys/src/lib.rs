@@ -603,6 +603,11 @@ pub fn properties(path: &Path) -> io::Result<()> {
     imp::properties(path)
 }
 
+/// Starts the program at `exe` (a full path) with `args` as typed, in the folder `dir`.
+pub fn run_in(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
+    imp::run_in(exe, args, dir)
+}
+
 /// Opens a terminal (Windows Terminal if installed, else cmd) in `dir`.
 pub fn open_terminal(dir: &Path) -> io::Result<()> {
     imp::open_terminal(dir)

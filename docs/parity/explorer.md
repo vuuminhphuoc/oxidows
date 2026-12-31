@@ -12,6 +12,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Type a path / UNC path in the address bar (Ctrl+L, Alt+D, F4) | 🟡 | Ctrl+L / Alt+D verified; F4 added with select-all (live GUI not yet verified) |
 | Breadcrumb segment dropdown (subfolders after each segment) | ✅ | |
 | Address bar autocomplete | ✅ | subfolders; Tab completes |
+| Run a program from the address bar (`cmd`, `powershell`, `code .`) in the folder on screen | ✅ | programs found through `PATH` only; a file or folder of that name on screen goes first; not Win+R's App Paths names |
 | Environment variables and shell: names in the address bar (`%TEMP%`, `shell:startup`) | ✅ | common shell: names |
 | Recent locations history dropdown | ✅ | |
 | Navigation pane: Home, known folders, drives with free space | ✅ | |
