@@ -41,12 +41,13 @@ use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::Shell::{
-    AssocQueryStringW, DragQueryFileW, ExtractIconExW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-    FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Desktop,
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
-    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW, SHFILEOPSTRUCTW,
-    SHFileOperationW, SHGFI_ADDOVERLAYS, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
-    SHGetFileInfoW, SHGetKnownFolderPath, SHLoadIndirectString, ShellExecuteExW, ShellExecuteW,
+    AssocQueryStringW, DragQueryFileW, ExtractIconExW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
+    FOF_NO_CONNECTED_ELEMENTS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
+    FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+    SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_ADDOVERLAYS,
+    SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath,
+    SHLoadIndirectString, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyIcon, GetIconInfo, HICON, HWND_MESSAGE, ICONINFO, SW_HIDE, SW_SHOWNORMAL,
@@ -330,6 +331,10 @@ pub fn properties(path: &Path) -> io::Result<()> {
     if unsafe { ShellExecuteExW(&mut info) } != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+pub fn run_in(exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
+    shell_execute("open", &exe.to_string_lossy(), (!args.is_empty()).then_some(args), Some(dir))
+}
+
 pub fn open_terminal(dir: &Path) -> io::Result<()> {
     let d = dir.to_string_lossy();
     // Windows Terminal ignores the working directory argument; it wants -d. Quote, and keep a
@@ -358,13 +363,24 @@ pub fn set_file_op_owner(hwnd: isize) {
     FILE_OP_OWNER.store(hwnd, Ordering::Relaxed);
 }
 
+pub(crate) fn file_op_owner() -> isize {
+    FILE_OP_OWNER.load(Ordering::Relaxed)
+}
+
 pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, interactive: bool) -> io::Result<bool> {
-    if sources.is_empty() {
-        return Ok(true);
+    if interactive && let Some(done) = crate::fast_windows::try_fast(op, sources, dest) {
+        return done;
     }
-    com_init();
-    let from = double_nul(sources);
-    let to = dest.map(|d| double_nul(&[d.to_path_buf()]));
+    shell_file_op(op, sources, dest, interactive)
+}
+
+/// Windows' own engine.
+pub(crate) fn shell_file_op(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    interactive: bool,
+) -> io::Result<bool> {
     let same_folder = dest.is_some_and(|d| sources.iter().all(|s| s.parent() == Some(d)));
     let (func, flags) = match op {
         // Pasting into the folder the files came from makes "name - Copy", as Explorer does.
@@ -377,10 +393,50 @@ pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, interactive
         FileOp::Recycle => (FO_DELETE, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING),
         FileOp::Delete => (FO_DELETE, 0),
     };
+    shell_op(func, flags, sources, dest.map(|d| [d.to_path_buf()]).as_ref().map(|d| &d[..]), interactive)
+}
+
+/// A permanent delete of files the user has already said yes to. Errors still show. Without the
+/// second flag Windows would take the folder "page_files" along with "page.htm".
+pub(crate) fn shell_delete_confirmed(sources: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    shell_op(FO_DELETE, FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS, sources, None, interactive)
+}
+
+/// A permanent delete of just these folders, after Windows' own question.
+pub(crate) fn shell_delete_folders(sources: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    shell_op(FO_DELETE, FOF_NO_CONNECTED_ELEMENTS, sources, None, interactive)
+}
+
+/// Copies each file to the full path at the same place in `to`.
+pub(crate) fn shell_copy_each(from: &[PathBuf], to: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    shell_op(FO_COPY, FOF_ALLOWUNDO | FOF_MULTIDESTFILES | FOF_NO_CONNECTED_ELEMENTS, from, Some(to), interactive)
+}
+
+fn shell_op(
+    func: u32,
+    flags: u32,
+    sources: &[PathBuf],
+    dest: Option<&[PathBuf]>,
+    interactive: bool,
+) -> io::Result<bool> {
+    if sources.is_empty() {
+        return Ok(true);
+    }
+    // The engine takes only ordinary paths, and would work on the neighbour of such an item.
+    let mut all = sources.iter().chain(dest.into_iter().flatten()).map(|p| p.to_string_lossy());
+    if let Some(p) = all.find(|p| explorer_core::fastops::loses_its_ending(p)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Windows can't work on {p}: a name in it ends with a dot or a space. Nothing was changed there"),
+        ));
+    }
+    com_init();
+    let from = double_nul(sources);
+    let to = dest.map(double_nul);
     let mut s: SHFILEOPSTRUCTW = unsafe { zeroed() };
     s.wFunc = func;
     if interactive {
-        s.hwnd = FILE_OP_OWNER.load(Ordering::Relaxed) as HWND;
+        s.hwnd = file_op_owner() as HWND;
     }
     s.pFrom = from.as_ptr();
     s.pTo = to.as_ref().map_or(null(), |t| t.as_ptr());

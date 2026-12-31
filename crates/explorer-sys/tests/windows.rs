@@ -201,6 +201,34 @@ fn copy_move_recycle_delete() {
 }
 
 #[test]
+fn finds_the_app_that_has_a_file_open() {
+    let _g = guard("finds_the_app_that_has_a_file_open");
+    let d = scratch("in-use");
+    let deep = d.join("a").join("b");
+    fs::create_dir_all(&deep).unwrap();
+    for i in 0..20 {
+        fs::write(deep.join(format!("{i}.txt")), b"x").unwrap();
+    }
+    let go = AtomicBool::new(false);
+    let me = std::process::id();
+    let file = deep.join("7.txt");
+    let ask = |p: &Path| explorer_sys::in_use(&[p.to_path_buf()], &go).unwrap();
+
+    let held = fs::File::open(&file).unwrap();
+    for p in [&file, &d] {
+        let found = ask(p);
+        let user = found.users.iter().find(|u| u.pid == me).unwrap_or_else(|| panic!("{p:?}: {found:?}"));
+        assert!(!user.name.is_empty());
+        assert!(!found.partial);
+    }
+    assert_eq!(ask(&d).files, 20);
+    assert!(ask(&deep.join("8.txt")).users.iter().all(|u| u.pid != me));
+    drop(held);
+    assert!(ask(&d).users.iter().all(|u| u.pid != me));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn watcher_sees_new_file() {
     let _g = guard("watcher_sees_new_file");
     let d = scratch("watch");

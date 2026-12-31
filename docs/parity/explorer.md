@@ -12,6 +12,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Type a path / UNC path in the address bar (Ctrl+L, Alt+D, F4) | 🟡 | Ctrl+L / Alt+D verified; F4 added with select-all (live GUI not yet verified) |
 | Breadcrumb segment dropdown (subfolders after each segment) | ✅ | |
 | Address bar autocomplete | ✅ | subfolders; Tab completes |
+| Run a program from the address bar (`cmd`, `powershell`, `code .`) in the folder on screen | ✅ | programs found through `PATH` only; a file or folder of that name on screen goes first; not Win+R's App Paths names |
 | Environment variables and shell: names in the address bar (`%TEMP%`, `shell:startup`) | ✅ | common shell: names |
 | Recent locations history dropdown | ✅ | |
 | Navigation pane: Home, known folders, drives with free space | ✅ | |
@@ -20,7 +21,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Navigation pane: OneDrive and Linux (`\\wsl.localhost`) | 🟡 | Windows only; OneDrive env dedup/naming unit-tested; Linux shown when `wsl.exe` exists without startup enumeration; live GUI not yet verified |
 | Pin / unpin to Quick access | ✅ | own list, mirrors the shell's Pin to Quick access verb |
 | This PC page (drives as tiles) | ✅ | known folders and drives with free space; Up from a drive root |
-| Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, drag tab out) | ✅ | new/close/switch, middle-click; drag along the bar reorders, drag away opens the tab in a new window |
+| Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+T, drag tab out) | ✅ | new/close/switch, middle-click; Ctrl+Shift+T reopens the last closed tabs with their history (as browsers do); drag along the bar reorders, drag away opens the tab in a new window |
 | Tab menu: Duplicate, Move to new window, Close other tabs, Close tabs to the right | ✅ | right-click on any tab |
 | Open in new window (Ctrl+N) | ✅ | |
 | Command-line argument opens a folder | ✅ | `oxi-explorer.exe <folder>` |
@@ -87,6 +88,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Show protected OS files | ✅ | separate checkbox; hidden+system items stay out unless it is on |
 | Compact mode | ✅ | … menu ▸ Compact view: tighter rows and tiles |
 | Preview pane (Alt+P) | ✅ | hosts the registered Windows preview handler (Office, PDF, mail, fonts, media) out of process; text and thumbnails otherwise; files marked as downloaded from the internet get a warning instead, as Explorer |
+| Quick look (Space) | 🟡 | beyond Windows' own Explorer: the selected file large over the window, with the same sources as the preview pane; arrows move on, Enter opens, Space or Esc closes; while a name is being typed Space stays part of it. Main pane only; live GUI not yet verified |
 | Details pane (Alt+Shift+P) | 🟡 | Shared panel slot with Preview pane; large thumbnail/icon, name, type, kind-specific properties (image, audio/video, document), in-place editing for Rating (five stars), Tags, Title, Authors, Comments via IPropertyStore, write error reporting; live GUI not yet verified |
 | Split view (Ctrl+Shift+S) | ✅ | Windows 11 Explorer has none; added to move files between two folders by dragging. A second pane beside the file list with its own folder, address box, back/up, sorting, selection, inline rename, shell "Show more options" menu and cut/copy/paste/delete. Drag across (same drive moves, other drive copies, Ctrl copies, Shift moves) onto a folder or the blank part of either pane, and out of the window as usual. Copy/Move buttons and Ctrl+Alt+C / Ctrl+Alt+M send the selection to the other pane; F6 switches the pane the keys act on; the folder is remembered. Drag tested on the CI desktop with real mouse input (`scripts/dnd-test.ps1`) |
 | Status bar: item count, selection count and size | ✅ | |
@@ -117,8 +119,9 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Paste shortcut | ✅ | through the shell menu |
 | Rename (F2), selects name without extension | ✅ | |
 | Batch rename | ✅ | "name (1).ext", "name (2).ext"…; one Undo puts all back |
-| Delete to Recycle Bin, Shift+Delete permanently | ✅ | |
+| Delete to Recycle Bin, Shift+Delete permanently | ✅ | Windows asks before a permanent delete |
 | Native progress, conflict and Undo dialogs | ✅ | `SHFileOperationW` |
+| Fast copy, recycle and permanent delete of many files | ✅ | beyond Windows' own Explorer: from 32 files up, several threads copy and delete at once and a folder goes to the Recycle Bin as one rename (`crates/explorer-sys/src/fastops.rs`). Only where nothing needs asking: local NTFS drives (copies: solid state ones), no name taken, no links or cloud files, room in the bin. Everything else, and any file that fails, goes to `SHFileOperationW`; a permanent delete gives it only those files, never a folder, so what another program saves there meanwhile stays. Windows' progress window with pause and cancel; same Undo. Can be turned off in Folder Options > View |
 | Undo / Redo (Ctrl+Z / Ctrl+Y) inside the app | ✅ | rename, new folder, copy, move, delete to Recycle Bin |
 | New folder (Ctrl+Shift+N) | ✅ | made at once as "New folder" and renamed in place, as in Windows 11 (also New ▸ file types) |
 | New → text file, shortcut, other registered types | ✅ | through the shell menu |
@@ -128,6 +131,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Drag in from other programs (Explorer, browser, mail, chat…) | 🟡 | the window is its own OLE drop target (`crates/explorer-sys/src/drop_target.rs`) that hands the drag to the shell's drop target of the folder under the pointer: copy / move / shortcut by Ctrl, Shift, Alt or the right-button menu, the cursor, progress and conflict dialogs, zip folders, virtual files; folders and tree rows light up under the pointer. Checked end to end on the CI runner with real mouse input (`scripts/dnd-test.ps1`) |
 | Compress to ZIP / extract | ✅ | through the shell menu |
 | Properties dialog (Alt+Enter) | ✅ | the shell's own |
+| "What is using this?" on an item's menu: the apps that have it, or a file in it, open | ✅ | not in Explorer, which only names the app after an operation failed; asks Restart Manager, does not find an app that only has the folder as its current directory |
 | Open in Terminal | ✅ | Windows Terminal, else cmd |
 | Shell context menu (all handlers: 7-Zip, Git, Send to, …) | ✅ | `IContextMenu3`, Shift for extended verbs; background menu (New ▸, Paste, …) too |
 | Create shortcut | ✅ | through the shell menu |

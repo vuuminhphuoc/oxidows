@@ -112,7 +112,12 @@ pub fn command_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, toolt
             }
         }
     }
-    if tooltip.is_empty() { r } else { r.on_hover_text(tooltip) }
+    with_tooltip(r, tooltip)
+}
+
+/// The tooltip shows on a greyed button too: with only an icon it is the button's name.
+fn with_tooltip(r: Response, tooltip: &str) -> Response {
+    if tooltip.is_empty() { r } else { r.on_hover_text(tooltip).on_disabled_hover_text(tooltip) }
 }
 
 /// A command-bar button with a chevron that opens a menu (New, Sort, View).
@@ -153,7 +158,7 @@ pub fn command_menu<R>(
             }
         }
     }
-    if tooltip.is_empty() { r } else { r.on_hover_text(tooltip) }
+    with_tooltip(r, tooltip)
 }
 
 /// A toggle drawn with one of the layout pictures ([`crate::ViewIcon`]), with an optional label:
