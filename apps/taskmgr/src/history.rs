@@ -11,6 +11,7 @@ use egui::{RichText, Ui};
 use taskmgr_core::{AppHistory, AppUsage, format_bytes, format_ole_date};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
+use crate::columns::{self, Fixed, TableColumn};
 use crate::details::format_cpu_time;
 use crate::table::{self, Width};
 
@@ -33,11 +34,12 @@ pub enum Col {
 
 pub type Sort = Col;
 
-impl Col {
-    pub const ALL: [Col; 6] = [Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
-    pub const DEFAULT: [Col; 6] = [Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
+impl TableColumn for Col {
+    const ALL: &[Self] = &[Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
+    const DEFAULT: &[Self] = &[Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::Name);
 
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::Name => "name",
             Col::Cpu => "cpu",
@@ -48,11 +50,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|s| s.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::Name => "Name",
             Col::Cpu => "CPU time",
@@ -62,21 +60,6 @@ impl Col {
             Col::Download => "Downloads",
         }
     }
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::Name) {
-        cols.insert(0, Col::Name);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
 }
 
 #[derive(Default, Clone)]
@@ -314,15 +297,7 @@ impl State {
                                 if resp.clicked() {
                                     clicked = Some(c);
                                 }
-                                resp.context_menu(|ui| {
-                                    ui_common::column_chooser_menu(
-                                        ui,
-                                        &Col::ALL,
-                                        &mut self.columns,
-                                        Some(("Name", Col::Name)),
-                                        |c| c.title(),
-                                    );
-                                });
+                                resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                             });
                         }
                     })
@@ -424,12 +399,5 @@ mod tests {
         assert_eq!(p.at, 46_000.5);
         assert_eq!(p.apps.get("chrome.exe"), Some(&(10, 20, 30, 5)));
         assert_eq!(Baseline::parse("x\t1\t2\t3\n").apps.get("x"), Some(&(1, 2, 3, 0)));
-    }
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::Name, Col::Cpu, Col::Metered];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

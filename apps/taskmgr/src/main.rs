@@ -2,6 +2,7 @@
 // Release builds on Windows run without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod columns;
 mod details;
 mod fps;
 mod graph;
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use columns::TableColumn;
 use taskmgr_core::{Extras, Sampler, Snapshot};
 use ui_common::SortBy;
 
@@ -442,14 +444,14 @@ impl App {
                 icons.clone(),
                 settings.group_by_type,
                 settings.values_pct,
-                processes::parse_columns(&settings.processes_columns),
+                columns::parse(&settings.processes_columns),
                 SortBy::parse(&settings.sort_processes, taskmgr_core::SortKey::from_key),
                 settings.confirm_efficiency_mode,
             ),
             performance: performance::State::with_cpu_view(settings.cpu_logical, settings.cpu_kernel),
             history: history::State::new(
                 cc.egui_ctx.clone(),
-                history::parse_columns(&settings.history_columns),
+                columns::parse(&settings.history_columns),
                 SortBy::parse(&settings.sort_history, history::Col::from_key),
                 settings.history_all_processes,
             ),
@@ -461,7 +463,7 @@ impl App {
             details: details::State::new(
                 status.clone(),
                 icons.clone(),
-                details::parse_columns(&settings.details_columns),
+                columns::parse(&settings.details_columns),
                 SortBy::parse(&settings.sort_details, details::Col::from_key),
                 settings.confirm_efficiency_mode,
             ),
@@ -472,13 +474,13 @@ impl App {
             ),
             startup: startup::State::new(
                 status.clone(),
-                startup::parse_columns(&settings.startup_columns),
+                columns::parse(&settings.startup_columns),
                 SortBy::parse(&settings.sort_startup, startup::Col::from_key),
             ),
             users: users::State::new(
                 status.clone(),
                 icons.clone(),
-                users::parse_columns(&settings.users_columns),
+                columns::parse(&settings.users_columns),
                 SortBy::parse(&settings.sort_users, users::Col::from_key),
                 settings.show_full_account_name,
             ),
@@ -1069,7 +1071,7 @@ impl eframe::App for App {
             Tab::Processes => {
                 self.processes.filter = self.search.clone();
                 if self.processes.show(ui, &snap) {
-                    self.settings.processes_columns = processes::columns_text(&self.processes.columns);
+                    self.settings.processes_columns = columns::to_text(&self.processes.columns);
                     self.save_settings();
                 }
             }
@@ -1086,7 +1088,7 @@ impl eframe::App for App {
                 self.history.filter = self.search.clone();
                 self.history.show_all_processes = self.settings.history_all_processes;
                 if self.history.show(ui, self.elevated) {
-                    self.settings.history_columns = history::columns_text(&self.history.columns);
+                    self.settings.history_columns = columns::to_text(&self.history.columns);
                     self.save_settings();
                 }
             }
@@ -1099,7 +1101,7 @@ impl eframe::App for App {
             Tab::Startup => {
                 self.startup.filter = self.search.clone();
                 if self.startup.show(ui, &snap) {
-                    self.settings.startup_columns = startup::columns_text(&self.startup.columns);
+                    self.settings.startup_columns = columns::to_text(&self.startup.columns);
                     self.save_settings();
                 }
             }
@@ -1107,14 +1109,14 @@ impl eframe::App for App {
                 self.users.filter = self.search.clone();
                 self.users.show_full_name = self.settings.show_full_account_name;
                 if self.users.show(ui, &snap) {
-                    self.settings.users_columns = users::columns_text(&self.users.columns);
+                    self.settings.users_columns = columns::to_text(&self.users.columns);
                     self.save_settings();
                 }
             }
             Tab::Details => {
                 self.details.filter = self.search.clone();
                 if self.details.show(ui, &snap) {
-                    self.settings.details_columns = details::columns_text(&self.details.columns);
+                    self.settings.details_columns = columns::to_text(&self.details.columns);
                     self.save_settings();
                 }
             }

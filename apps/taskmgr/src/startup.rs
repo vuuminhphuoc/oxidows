@@ -7,6 +7,7 @@ use taskmgr_core::{Snapshot, StartupItem, format_bytes, startup_impact};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
 use crate::Status;
+use crate::columns::{self, Fixed, TableColumn};
 use crate::table::{self, Width};
 
 /// The columns, in order; any of them sorts the list.
@@ -25,8 +26,8 @@ pub enum Col {
     Location,
 }
 
-impl Col {
-    pub const ALL: [Col; 11] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::Name,
         Col::Publisher,
         Col::Status,
@@ -39,11 +40,11 @@ impl Col {
         Col::Command,
         Col::Location,
     ];
+    const DEFAULT: &[Self] =
+        &[Col::Name, Col::Publisher, Col::Status, Col::Impact, Col::Cpu, Col::Disk, Col::Command, Col::Location];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::Name);
 
-    pub const DEFAULT: [Col; 8] =
-        [Col::Name, Col::Publisher, Col::Status, Col::Impact, Col::Cpu, Col::Disk, Col::Command, Col::Location];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::Name => "name",
             Col::Publisher => "publisher",
@@ -59,11 +60,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::Name => "Name",
             Col::Publisher => "Publisher",
@@ -78,7 +75,9 @@ impl Col {
             Col::Location => "Registered in",
         }
     }
+}
 
+impl Col {
     fn width(self) -> Width {
         match self {
             Col::Name => Width::Clip(200.0),
@@ -99,21 +98,6 @@ impl Col {
     fn descending_first(self) -> bool {
         matches!(self, Col::Impact | Col::Cpu | Col::Disk | Col::DisabledTime)
     }
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::Name) {
-        cols.insert(0, Col::Name);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
 }
 
 /// "Startup impact" as shown: disabled apps have none, unmeasured ones say so.
@@ -306,15 +290,7 @@ impl State {
                         if resp.clicked() {
                             clicked = Some(c);
                         }
-                        resp.context_menu(|ui| {
-                            ui_common::column_chooser_menu(
-                                ui,
-                                &Col::ALL,
-                                &mut self.columns,
-                                Some(("Name", Col::Name)),
-                                |c| c.title(),
-                            );
-                        });
+                        resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                     });
                 }
             })
@@ -419,17 +395,5 @@ impl State {
             self.sort = SortBy::new(Col::Name, false);
         }
         self.columns != before
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::Name, Col::Status, Col::RunningNow, Col::DisabledTime];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

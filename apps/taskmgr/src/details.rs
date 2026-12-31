@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 
 use crate::Status;
+use crate::columns::{self, Fixed, TableColumn};
 use crate::icons::Icons;
 use crate::processes::{NET_HINT, end_task, process_row_menu};
 use crate::table::{self, Width};
@@ -54,8 +55,8 @@ pub enum Col {
     PackageName,
 }
 
-impl Col {
-    pub const ALL: [Col; 39] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::Name,
         Col::Pid,
         Col::Status,
@@ -96,9 +97,8 @@ impl Col {
         Col::PowerThrottling,
         Col::PackageName,
     ];
-
-    /// What a fresh install shows, as in Task Manager plus Path.
-    pub const DEFAULT: [Col; 10] = [
+    /// As in Task Manager, plus Path.
+    const DEFAULT: &[Self] = &[
         Col::Name,
         Col::Pid,
         Col::Status,
@@ -110,53 +110,9 @@ impl Col {
         Col::Priority,
         Col::Path,
     ];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::Name);
 
-    pub fn title(self) -> &'static str {
-        match self {
-            Col::Name => "Name",
-            Col::Pid => "PID",
-            Col::Status => "Status",
-            Col::User => "User name",
-            Col::Session => "Session ID",
-            Col::Cpu => "CPU",
-            Col::CpuTime => "CPU time",
-            Col::Memory => "Memory (private working set)",
-            Col::Threads => "Threads",
-            Col::Handles => "Handles",
-            Col::Priority => "Base priority",
-            Col::IoRead => "I/O read bytes",
-            Col::IoWrite => "I/O write bytes",
-            Col::Network => "Network",
-            Col::Gpu => "GPU",
-            Col::Description => "Description",
-            Col::Publisher => "Company",
-            Col::Path => "Image path name",
-            Col::CommandLine => "Command line",
-            Col::ParentPid => "Parent PID",
-            Col::WorkingSet => "Working set (memory)",
-            Col::PeakWorkingSet => "Peak working set (memory)",
-            Col::Commit => "Commit size",
-            Col::PagedPool => "Paged pool",
-            Col::NonPagedPool => "NP pool",
-            Col::PageFaults => "Page faults",
-            Col::IoReads => "I/O reads",
-            Col::IoWrites => "I/O writes",
-            Col::IoOther => "I/O other",
-            Col::IoOtherBytes => "I/O other bytes",
-            Col::GpuEngine => "GPU engine",
-            Col::Elevated => "Elevated",
-            Col::UacVirtualization => "UAC virtualization",
-            Col::Platform => "Platform",
-            Col::GdiObjects => "GDI objects",
-            Col::UserObjects => "User objects",
-            Col::Architecture => "Architecture",
-            Col::PowerThrottling => "Power throttling",
-            Col::PackageName => "Package name",
-        }
-    }
-
-    /// Short key used in the settings file.
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::Name => "name",
             Col::Pid => "pid",
@@ -200,10 +156,52 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
+    fn title(self) -> &'static str {
+        match self {
+            Col::Name => "Name",
+            Col::Pid => "PID",
+            Col::Status => "Status",
+            Col::User => "User name",
+            Col::Session => "Session ID",
+            Col::Cpu => "CPU",
+            Col::CpuTime => "CPU time",
+            Col::Memory => "Memory (private working set)",
+            Col::Threads => "Threads",
+            Col::Handles => "Handles",
+            Col::Priority => "Base priority",
+            Col::IoRead => "I/O read bytes",
+            Col::IoWrite => "I/O write bytes",
+            Col::Network => "Network",
+            Col::Gpu => "GPU",
+            Col::Description => "Description",
+            Col::Publisher => "Company",
+            Col::Path => "Image path name",
+            Col::CommandLine => "Command line",
+            Col::ParentPid => "Parent PID",
+            Col::WorkingSet => "Working set (memory)",
+            Col::PeakWorkingSet => "Peak working set (memory)",
+            Col::Commit => "Commit size",
+            Col::PagedPool => "Paged pool",
+            Col::NonPagedPool => "NP pool",
+            Col::PageFaults => "Page faults",
+            Col::IoReads => "I/O reads",
+            Col::IoWrites => "I/O writes",
+            Col::IoOther => "I/O other",
+            Col::IoOtherBytes => "I/O other bytes",
+            Col::GpuEngine => "GPU engine",
+            Col::Elevated => "Elevated",
+            Col::UacVirtualization => "UAC virtualization",
+            Col::Platform => "Platform",
+            Col::GdiObjects => "GDI objects",
+            Col::UserObjects => "User objects",
+            Col::Architecture => "Architecture",
+            Col::PowerThrottling => "Power throttling",
+            Col::PackageName => "Package name",
+        }
     }
+}
 
+impl Col {
     fn header(self) -> &'static str {
         match self {
             Col::Memory => "Memory",
@@ -376,28 +374,6 @@ impl Col {
 pub fn format_cpu_time(t_100ns: u64) -> String {
     let s = t_100ns / 10_000_000;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    cols.dedup();
-    if !cols.contains(&Col::Name) {
-        cols.insert(0, Col::Name);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
-}
-
-/// Moves a column from index `from` to index `to`, shifting intervening columns.
-pub fn move_column<T>(cols: &mut Vec<T>, from: usize, to: usize) {
-    if from >= cols.len() || to >= cols.len() || from == to {
-        return;
-    }
-    let item = cols.remove(from);
-    cols.insert(to, item);
 }
 
 pub struct State {
@@ -577,7 +553,7 @@ impl State {
                 if ui.input(|i| i.pointer.any_released()) {
                     self.drag_col = None;
                     if dest != from_idx {
-                        move_column(&mut self.columns, from_idx, dest);
+                        columns::move_column(&mut self.columns, from_idx, dest);
                     }
                 }
             } else if ui.input(|i| i.pointer.any_released()) {
@@ -599,21 +575,11 @@ impl State {
             ui.label("Choose the columns that appear in the table.");
             ui.add_space(4.0);
             egui::Grid::new("cols").num_columns(2).show(ui, |ui| {
-                for (i, c) in Col::ALL.into_iter().enumerate() {
+                for (i, &c) in Col::ALL.iter().enumerate() {
                     let mut on = self.columns.contains(&c);
                     let resp = ui.add_enabled(c != Col::Name, egui::Checkbox::new(&mut on, c.title()));
                     if resp.changed() {
-                        if on {
-                            // Keep the order of Col::ALL.
-                            let at = self
-                                .columns
-                                .iter()
-                                .position(|x| Col::ALL.iter().position(|a| a == x) > Some(i))
-                                .unwrap_or(self.columns.len());
-                            self.columns.insert(at, c);
-                        } else {
-                            self.columns.retain(|x| *x != c);
-                        }
+                        columns::set_visible(&mut self.columns, c, on);
                     }
                     if i % 2 == 1 {
                         ui.end_row();
@@ -641,33 +607,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::Name, Col::Pid, Col::CommandLine];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns("pid,bogus"), vec![Col::Name, Col::Pid]);
+    fn cpu_time() {
         assert_eq!(format_cpu_time(36_610_000_000), "1:01:01");
-    }
-
-    #[test]
-    fn move_column_reorders() {
-        let mut cols = vec!["A", "B", "C", "D"];
-        move_column(&mut cols, 0, 2);
-        assert_eq!(cols, vec!["B", "C", "A", "D"]);
-
-        move_column(&mut cols, 2, 0);
-        assert_eq!(cols, vec!["A", "B", "C", "D"]);
-
-        move_column(&mut cols, 1, 3);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
-
-        // Same index does nothing
-        move_column(&mut cols, 1, 1);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
-
-        // Out of bounds does nothing
-        move_column(&mut cols, 10, 1);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
-        move_column(&mut cols, 1, 10);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
     }
 }

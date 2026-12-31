@@ -9,6 +9,7 @@ use taskmgr_core::{
 };
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, cmp_text, sort_header_total};
 
+use crate::columns::{self, Fixed, TableColumn};
 use crate::icons::Icons;
 use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
@@ -30,8 +31,8 @@ pub enum Col {
     Gpu,
 }
 
-impl Col {
-    pub const ALL: [Col; 11] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::User,
         Col::Id,
         Col::Session,
@@ -44,11 +45,11 @@ impl Col {
         Col::Network,
         Col::Gpu,
     ];
+    const DEFAULT: &[Self] =
+        &[Col::User, Col::Id, Col::Status, Col::Processes, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::User);
 
-    pub const DEFAULT: [Col; 9] =
-        [Col::User, Col::Id, Col::Status, Col::Processes, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::User => "user",
             Col::Id => "id",
@@ -64,11 +65,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::User => "User",
             Col::Id => "ID",
@@ -83,7 +80,9 @@ impl Col {
             Col::Gpu => "GPU",
         }
     }
+}
 
+impl Col {
     fn width(self) -> Width {
         match self {
             Col::User => Width::Clip(240.0),
@@ -133,21 +132,6 @@ impl Col {
             Col::Session | Col::ClientName | Col::Status | Col::Processes => return None,
         })
     }
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::User) {
-        cols.insert(0, Col::User);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
 }
 
 /// A user with the disk and network totals of their processes.
@@ -337,15 +321,7 @@ impl State {
                         if resp.clicked() {
                             clicked = Some(c);
                         }
-                        resp.context_menu(|ui| {
-                            ui_common::column_chooser_menu(
-                                ui,
-                                &Col::ALL,
-                                &mut self.columns,
-                                Some(("User", Col::User)),
-                                |c| c.title(),
-                            );
-                        });
+                        resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                     });
                 }
             })
@@ -448,17 +424,5 @@ impl State {
             self.sort = SortBy::new(Col::User, false);
         }
         self.columns != before
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::User, Col::Id, Col::Gpu];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

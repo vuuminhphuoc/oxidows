@@ -11,6 +11,7 @@ use taskmgr_core::{
 use taskmgr_sys::PriorityClass;
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, sort_header_total};
 
+use crate::columns::{self, Fixed, TableColumn};
 use crate::icons::Icons;
 use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
@@ -33,8 +34,8 @@ pub enum PCol {
     PowerTrend,
 }
 
-impl PCol {
-    pub const ALL: [PCol; 14] = [
+impl TableColumn for PCol {
+    const ALL: &[Self] = &[
         PCol::Type,
         PCol::Status,
         PCol::Publisher,
@@ -50,11 +51,12 @@ impl PCol {
         PCol::Power,
         PCol::PowerTrend,
     ];
+    const DEFAULT: &[Self] =
+        &[PCol::Status, PCol::Cpu, PCol::Memory, PCol::Disk, PCol::Network, PCol::Gpu, PCol::Power, PCol::PowerTrend];
+    const FIXED: Fixed<Self> = Fixed::Lead { key: "name", title: "Name" };
+    const KEEP_ORDER: bool = false;
 
-    pub const DEFAULT: [PCol; 8] =
-        [PCol::Status, PCol::Cpu, PCol::Memory, PCol::Disk, PCol::Network, PCol::Gpu, PCol::Power, PCol::PowerTrend];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             PCol::Type => "type",
             PCol::Status => "status",
@@ -73,16 +75,7 @@ impl PCol {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<PCol> {
-        match k {
-            "process_name" => Some(PCol::ProcessName),
-            "command_line" => Some(PCol::CommandLine),
-            "gpu_engine" => Some(PCol::GpuEngine),
-            _ => PCol::ALL.into_iter().find(|c| c.key() == k),
-        }
-    }
-
-    pub fn header(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             PCol::Type => "Type",
             PCol::Status => "Status",
@@ -101,6 +94,18 @@ impl PCol {
         }
     }
 
+    fn from_key(k: &str) -> Option<Self> {
+        match k {
+            // As written by earlier versions.
+            "process_name" => Some(PCol::ProcessName),
+            "command_line" => Some(PCol::CommandLine),
+            "gpu_engine" => Some(PCol::GpuEngine),
+            _ => PCol::ALL.iter().copied().find(|c| c.key() == k),
+        }
+    }
+}
+
+impl PCol {
     pub fn sort_key(self) -> SortKey {
         match self {
             PCol::Type => SortKey::Type,
@@ -135,19 +140,6 @@ impl PCol {
             PCol::Publisher => Width::Clip(150.0),
         }
     }
-}
-
-/// Missing setting = Windows' default set; "name" alone = every optional column hidden.
-pub fn parse_columns(v: &str) -> Vec<PCol> {
-    if v.trim().is_empty() {
-        return PCol::DEFAULT.to_vec();
-    }
-    PCol::ALL.into_iter().filter(|c| v.split(',').any(|k| PCol::from_key(k.trim()) == Some(*c))).collect()
-}
-
-/// Name is always shown, so it leads the list and keeps an empty choice distinct from "not set".
-pub fn columns_text(cols: &[PCol]) -> String {
-    std::iter::once("name").chain(cols.iter().map(|c| c.key())).collect::<Vec<_>>().join(",")
 }
 
 pub struct State {
@@ -462,23 +454,6 @@ fn process_menu(
 /// Shown where per-process network data needs elevation.
 pub const NET_HINT: &str = "Per-process network needs administrator: use Run as administrator";
 
-fn header_menu(ui: &mut Ui, columns: &mut Vec<PCol>) {
-    ui_common::MenuItem::new("Name").checked(true).enabled(false).ui(ui);
-    for c in PCol::ALL {
-        let mut on = columns.contains(&c);
-        if ui_common::menu_check(ui, None, c.header(), &mut on).clicked() {
-            if on {
-                if !columns.contains(&c) {
-                    columns.push(c);
-                    columns.sort_by_key(|x| PCol::ALL.iter().position(|a| a == x).unwrap_or(0));
-                }
-            } else {
-                columns.retain(|x| *x != c);
-            }
-        }
-    }
-}
-
 impl State {
     pub fn new(
         status: Status,
@@ -639,7 +614,7 @@ impl State {
                         clicked_sort = Some(SortKey::Name);
                     }
                     resp.context_menu(|ui| {
-                        header_menu(ui, &mut self.columns);
+                        columns::header_menu(ui, &mut self.columns);
                     });
                 });
                 for &col in &cols {
@@ -654,12 +629,12 @@ impl State {
                     .map(ColumnTotals::label);
                     h.col(|ui| {
                         let resp =
-                            sort_header_total(ui, col.header(), total.as_deref(), self.sort.arrow(col.sort_key()));
+                            sort_header_total(ui, col.title(), total.as_deref(), self.sort.arrow(col.sort_key()));
                         if resp.clicked() {
                             clicked_sort = Some(col.sort_key());
                         }
                         resp.context_menu(|ui| {
-                            header_menu(ui, &mut self.columns);
+                            columns::header_menu(ui, &mut self.columns);
                         });
                     });
                 }
@@ -902,25 +877,5 @@ impl State {
                 end_task(&self.status, rows, pid, &name);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pcol_keys_and_round_trip() {
-        for col in PCol::ALL {
-            assert_eq!(PCol::from_key(col.key()), Some(col));
-        }
-        let text = columns_text(&PCol::DEFAULT);
-        let parsed = parse_columns(&text);
-        assert_eq!(parsed, PCol::DEFAULT.to_vec());
-        assert_eq!(parse_columns(""), PCol::DEFAULT.to_vec());
-        assert_eq!(parse_columns("invalid,junk"), Vec::<PCol>::new());
-        assert_eq!(parse_columns(&columns_text(&[])), Vec::<PCol>::new());
-        assert_eq!(parse_columns("cpu,type,cpu"), vec![PCol::Type, PCol::Cpu]);
-        assert_eq!(parse_columns("type,process_name,cpu"), vec![PCol::Type, PCol::ProcessName, PCol::Cpu]);
     }
 }
