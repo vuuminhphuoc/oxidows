@@ -194,7 +194,7 @@ impl App {
 
     /// A drag out of an archive always copies, and nothing is dropped into one. `false`: no archive
     /// is involved.
-    fn archive_drop(&mut self, sources: &[PathBuf], target: &Path) -> bool {
+    pub fn archive_drop(&mut self, sources: &[PathBuf], target: &Path) -> bool {
         if target == Path::new(RECYCLE_BIN) || explorer_core::archive_of(target).is_some() {
             let any = explorer_core::archive_of(target).is_some()
                 || sources.iter().any(|p| explorer_core::archive_of(p).is_some());
@@ -208,7 +208,7 @@ impl App {
         }
         let (sources, target) = (sources.to_vec(), target.to_path_buf());
         let desc = format!("Copied {} item(s)", sources.len());
-        self.run_shell_op(desc, move |hwnd| explorer_sys::shell_copy(hwnd, &sources, &target));
+        self.run_shell_copy(desc, move |hwnd, made| explorer_sys::shell_copy(hwnd, &sources, &target, made));
         true
     }
 

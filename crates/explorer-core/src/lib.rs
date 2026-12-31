@@ -1105,36 +1105,43 @@ pub fn is_archive_name(name: &str) -> bool {
         .is_some_and(|(stem, ext)| !stem.is_empty() && ARCHIVES.iter().any(|a| ext.eq_ignore_ascii_case(a)))
 }
 
-/// Where the first archive in a full path ends: `C:\a.zip\sub` → 8.
-fn archive_end(full: &str) -> Option<usize> {
+/// Where each part of a full path that is named like an archive ends: `C:\a.zip\sub` → 8.
+fn archive_ends(full: &str) -> Vec<usize> {
     let b = full.as_bytes();
     let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\";
     // Below `\\server\share` too, but not `\\?\…`: that is how devices are named.
     if !drive && !(full.starts_with(r"\\") && !full.starts_with(r"\\?\") && !full.starts_with(r"\\.\")) {
-        return None;
+        return Vec::new();
     }
     let mut start = 0;
-    full.split('\\').find_map(|seg| {
-        let end = start + seg.len();
-        start = end + 1;
-        is_archive_name(seg).then_some(end)
-    })
+    full.split('\\')
+        .filter_map(|seg| {
+            let end = start + seg.len();
+            start = end + 1;
+            is_archive_name(seg).then_some(end)
+        })
+        .collect()
 }
 
 /// The archive that `p`, an archive shown as a folder or a folder in one, belongs to:
 /// `::shell\C:\a.zip\sub` → `C:\a.zip`. `None` for any other location.
+///
+/// Only with several such names in the path is the disk asked: in `C:\data.tar\b.zip` the first may
+/// be a plain folder (7-Zip unpacks `data.tar.gz` into one).
 pub fn archive_of(p: &Path) -> Option<PathBuf> {
     p.to_str()?.starts_with(SHELL).then_some(())?;
     let full = shell_parsing(p);
-    archive_end(&full).map(|end| PathBuf::from(&full[..end]))
+    let ends = archive_ends(&full);
+    let (last, before) = ends.split_last()?;
+    let end = before.iter().find(|&&end| !Path::new(&full[..end]).is_dir()).unwrap_or(last);
+    Some(PathBuf::from(&full[..*end]))
 }
 
 /// The app path of a typed `C:\a.zip` or `C:\a.zip\sub`, when `is_file` says that `C:\a.zip` is a
 /// file (a folder may have such a name too).
 pub fn archive_path(typed: &Path, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let full = typed.to_str()?.trim_end_matches('\\');
-    let end = archive_end(full)?;
-    is_file(Path::new(&full[..end])).then(|| shell_path(full))
+    archive_ends(full).into_iter().any(|end| is_file(Path::new(&full[..end]))).then(|| shell_path(full))
 }
 
 /// What kind of location a path is, for the parts that are not plain folders.
@@ -1306,13 +1313,14 @@ pub fn parent_path(cur: &Path) -> Option<PathBuf> {
         Place::Network | Place::RecycleBin | Place::ThisPc | Place::Home | Place::Libraries | Place::Gallery => None,
         Place::Library(_) => Some(PathBuf::from(LIBRARIES)),
         // Out of an archive, to the folder it is in.
-        Place::Shell(parsing) if archive_of(cur).is_some() => {
+        Place::Shell(parsing) if let Some(archive) = archive_of(cur) => {
             let up = parsing.trim_end_matches('\\').rsplit_once('\\')?.0;
-            let inside = shell_path(up);
-            Some(match archive_of(&inside) {
-                Some(_) => inside,
-                None if up.ends_with(':') => PathBuf::from(format!("{up}\\")),
-                None => PathBuf::from(up),
+            Some(if up.len() >= archive.to_string_lossy().len() {
+                shell_path(up)
+            } else if up.ends_with(':') {
+                PathBuf::from(format!("{up}\\"))
+            } else {
+                PathBuf::from(up)
             })
         }
         Place::Shell(parsing) => {
@@ -2067,6 +2075,31 @@ mod tests {
         assert_eq!(archive_path(Path::new(r"C:\a.zip"), file), Some(shell_path(r"C:\a.zip")));
         assert_eq!(archive_path(Path::new(r"C:\dir.zip\in"), file), None);
         assert_eq!(archive_path(Path::new(r"C:\x"), file), None);
+        // The archive is in a plain folder that is named like one.
+        let inner = |p: &Path| p == Path::new(r"C:\data.tar\b.zip");
+        assert_eq!(archive_path(Path::new(r"C:\data.tar\b.zip"), inner), Some(shell_path(r"C:\data.tar\b.zip")));
+        assert_eq!(archive_path(Path::new(r"C:\data.tar\c"), inner), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_archive_in_a_folder_named_like_one() {
+        let d = std::env::temp_dir().join(format!("oxi-arc-{}", std::process::id()));
+        let folder = d.join("data.tar");
+        std::fs::create_dir_all(&folder).unwrap();
+        let zip = folder.join("b.zip");
+        std::fs::write(&zip, "").unwrap();
+        let place = shell_path(&zip.to_string_lossy());
+        let deep = shell_path(&zip.join("in").join("c.7z").to_string_lossy());
+        assert_eq!(archive_of(&place), Some(zip.clone()));
+        assert_eq!(archive_of(&deep), Some(zip.clone()));
+        assert_eq!(parent_path(&deep), Some(shell_path(&zip.join("in").to_string_lossy())));
+        // Up is the plain folder, not a place in an archive.
+        assert_eq!(parent_path(&place), Some(folder.clone()));
+        let crumbs = location_crumbs(&deep);
+        let last: Vec<_> = crumbs.iter().rev().take(4).map(|(_, p)| p.clone()).collect();
+        assert_eq!(last, [deep.clone(), parent_path(&deep).unwrap(), place, folder]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

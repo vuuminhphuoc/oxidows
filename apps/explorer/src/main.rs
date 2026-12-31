@@ -42,7 +42,7 @@ enum Msg {
     /// Phones and other devices under This PC.
     Devices(Vec<explorer_sys::ShellDevice>),
     /// A file operation finished, with what it did if that can be undone.
-    OpDone(String, std::io::Result<bool>, Option<undo::Undoable>),
+    OpDone(String, std::io::Result<bool>, undo::After),
     /// The watched folder changed on disk.
     Changed(PathBuf),
     Icon(IconKey, Option<explorer_sys::IconImage>),
@@ -603,6 +603,16 @@ impl App {
                 let today = (now + offset).div_euclid(86_400);
                 let q = explorer_core::Query::parse(&query, today);
 
+                if explorer_core::archive_of(&root).is_some() {
+                    let r = search_archive(&root, &q, offset, &cancel, &mut out);
+                    if !cancel.load(Ordering::Relaxed) {
+                        out.flush();
+                        let _ = tx.send(Msg::Done(generation, r.map_err(|e| (e.to_string(), false)), t.elapsed()));
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
+
                 let mut backend = "Everything";
                 let mut ev_done = false;
                 if q.name_only()
@@ -1111,7 +1121,13 @@ impl App {
                 };
                 // Recorded even when cancelled part-way: whatever was done can be undone.
                 let rec = if r.is_ok() { undo::record(op, &sources, dest.as_deref(), &pre) } else { None };
-                let _ = tx.send(Msg::OpDone(desc, r, rec));
+                let after = match op {
+                    // Nothing left its place (all skipped): nothing to take back.
+                    FileOp::Move if sources.iter().all(|p| std::fs::symlink_metadata(p).is_ok()) => undo::After::Keep,
+                    FileOp::Copy | FileOp::Move => undo::After::of(&r, rec),
+                    _ => rec.map_or(undo::After::Keep, undo::After::Undo),
+                };
+                let _ = tx.send(Msg::OpDone(desc, r, after));
                 ctx.request_repaint();
             })
             .expect("spawn file-op thread");
@@ -1241,11 +1257,9 @@ impl App {
                     };
                     self.icons.insert(key, state);
                 }
-                Msg::OpDone(desc, r, rec) => {
+                Msg::OpDone(desc, r, after) => {
                     self.ops_running -= 1;
-                    if let Some(u) = rec {
-                        self.push_undo(u);
-                    }
+                    self.after_op(after);
                     self.status = Some(match r {
                         // An undo/redo step: keep the "Undo …" message.
                         Ok(true) if desc.is_empty() => self.status.take().unwrap_or_default(),
@@ -1827,7 +1841,10 @@ impl App {
         });
         if matches!(classify(&p), Place::Network | Place::Server(_)) || p.is_dir() {
             self.navigate(p);
-        } else if let Some(folder) = archive.filter(|f| explorer_sys::shell_is_folder(f) || p.is_file()) {
+        } else if let Some(folder) = archive.filter(|f| {
+            explorer_core::archive_of(f).is_some_and(|a| explorer_core::shell_path(&a.to_string_lossy()) == *f)
+                || explorer_sys::shell_is_folder(f)
+        }) {
             self.navigate(folder);
         } else if p.exists() {
             if let Err(e) = explorer_sys::open(&p) {
@@ -2103,17 +2120,39 @@ impl App {
 
     /// Runs a shell copy, move or delete (to or from a phone) off the UI thread; the shell
     /// shows its own progress and confirmation dialogs.
-    fn run_shell_op(&mut self, desc: String, f: impl FnOnce(isize) -> std::io::Result<bool> + Send + 'static) {
+    fn run_shell_op(
+        &mut self,
+        desc: String,
+        f: impl FnOnce(isize) -> (std::io::Result<bool>, undo::After) + Send + 'static,
+    ) {
         self.ops_running += 1;
         let (tx, ctx, hwnd) = (self.tx.clone(), self.ctx.clone(), self.hwnd);
         thread::Builder::new()
             .name("shell-op".into())
             .spawn(move || {
-                let r = f(hwnd);
-                let _ = tx.send(Msg::OpDone(desc, r, None));
+                let (r, after) = f(hwnd);
+                let _ = tx.send(Msg::OpDone(desc, r, after));
                 ctx.request_repaint();
             })
             .expect("spawn shell-op thread");
+    }
+
+    /// A shell copy that fills in (item, the copy made), for Ctrl+Z.
+    fn run_shell_copy(
+        &mut self,
+        desc: String,
+        f: impl FnOnce(isize, &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<bool> + Send + 'static,
+    ) {
+        self.run_shell_op(desc, move |hwnd| {
+            let mut made = Vec::new();
+            let r = f(hwnd, &mut made);
+            let after = undo::After::of(&r, (!made.is_empty()).then_some(undo::Undoable::Copied(made)));
+            (r, after)
+        });
+    }
+
+    fn shell_paste(&mut self, dest: PathBuf) {
+        self.run_shell_copy("Pasted".into(), move |hwnd, made| explorer_sys::shell_paste(hwnd, &dest, made));
     }
 
     pub fn paste_into(&mut self, dest: PathBuf) {
@@ -2124,7 +2163,7 @@ impl App {
         if matches!(classify(&dest), Place::Shell(_)) {
             // Into a phone folder: the shell's copy engine talks MTP (the folder's own Paste
             // verb does nothing there).
-            return self.run_shell_op("Pasted".into(), move |hwnd| explorer_sys::shell_paste(hwnd, &dest));
+            return self.shell_paste(dest);
         }
         if classify(&dest).is_page() {
             return;
@@ -2133,7 +2172,7 @@ impl App {
             // Not files on disk (copied from a phone, say): the shell copies any data object
             // Explorer itself could paste.
             if cfg!(windows) {
-                return self.run_shell_op("Pasted".into(), move |hwnd| explorer_sys::shell_paste(hwnd, &dest));
+                return self.shell_paste(dest);
             }
             self.status = Some("Nothing to paste".into());
             return;
@@ -2166,7 +2205,7 @@ impl App {
                 return;
             }
             let desc = format!("Deleted {} item(s)", paths.len());
-            return self.run_shell_op(desc, move |hwnd| explorer_sys::shell_delete(hwnd, &paths));
+            return self.run_shell_op(desc, move |hwnd| (explorer_sys::shell_delete(hwnd, &paths), undo::After::Keep));
         }
         self.run_op(if permanently { FileOp::Delete } else { FileOp::Recycle }, paths, None);
     }
@@ -2221,7 +2260,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let r = explorer_sys::map_drive(letter, &remote, persistent, true).map(|()| true);
-            let _ = tx.send(Msg::OpDone(format!("Mapped {letter}: to {}", remote.display()), r, None));
+            let _ = tx.send(Msg::OpDone(format!("Mapped {letter}: to {}", remote.display()), r, undo::After::Keep));
             ctx.request_repaint();
         });
     }
@@ -3089,6 +3128,41 @@ fn walk_search(root: &Path, query: &str, offset: i64, search_contents: bool, can
             }
         }
     });
+}
+
+/// Searches the archive folder `root` and the folders in it, by everything but file contents.
+fn search_archive(
+    root: &Path,
+    q: &explorer_core::Query,
+    offset: i64,
+    cancel: &AtomicBool,
+    out: &mut SearchOut,
+) -> std::io::Result<()> {
+    if q.content.is_some() {
+        return Err(std::io::Error::other("The contents of files in an archive can't be searched"));
+    }
+    let mut folders = std::collections::VecDeque::from([root.to_path_buf()]);
+    let mut result = Ok(());
+    while let Some(dir) = folders.pop_front() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let listed = explorer_sys::shell_list(&dir, cancel, &mut |batch| {
+            for e in batch {
+                if e.is_dir {
+                    folders.push_back(PathBuf::from(&e.name));
+                }
+                if q.matches(&e, offset) {
+                    out.push(e);
+                }
+            }
+        });
+        // The rest is still searched, but the answer is not "nothing matches".
+        if let Err(e) = listed {
+            result = Err(e);
+        }
+    }
+    result
 }
 
 fn recent_files(max: usize) -> Vec<Entry> {

@@ -402,7 +402,7 @@ fn file_operation(hwnd: isize, queue: impl FnOnce(&IFileOperation) -> windows::c
 }
 
 /// Shell items for `paths` (files on disk or `::shell\…` items), as one array.
-fn item_array(paths: &[PathBuf]) -> io::Result<IShellItemArray> {
+pub(crate) fn item_array(paths: &[PathBuf]) -> io::Result<IShellItemArray> {
     let pidls = paths.iter().map(|p| pidl(p)).collect::<io::Result<Vec<_>>>()?;
     let ptrs: Vec<*const ITEMIDLIST> = pidls.iter().map(Pidl::as_ptr).collect();
     unsafe { SHCreateShellItemArrayFromIDLists(&ptrs) }.map_err(to_io)
@@ -413,7 +413,7 @@ fn item_array(paths: &[PathBuf]) -> io::Result<IShellItemArray> {
 /// between a phone and the disk, where the folder's own Paste verb does nothing. Blocks
 /// while the shell copies; call from a worker thread. `Ok(false)`: cancelled or nothing to
 /// paste.
-pub fn paste(hwnd: isize, dest: &Path) -> io::Result<bool> {
+pub fn paste(hwnd: isize, dest: &Path, made: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<bool> {
     use windows::Win32::System::Ole::{OleGetClipboard, OleInitialize};
     // OleGetClipboard needs OLE on this thread, not just COM.
     let _ = unsafe { OleInitialize(None) };
@@ -429,17 +429,43 @@ pub fn paste(hwnd: isize, dest: &Path) -> io::Result<bool> {
             (items, crate::windows::clipboard_is_cut())
         }
     };
-    file_operation(hwnd, |op| unsafe {
-        if cut { op.MoveItems(&items, &target) } else { op.CopyItems(&items, &target) }
-    })
+    if cut {
+        return file_operation(hwnd, |op| unsafe { op.MoveItems(&items, &target) });
+    }
+    copy_items(hwnd, &items, &target, dest, made)
+}
+
+/// Copies `items` into `target`, the folder `dest`, and adds (item, copy) to `made` for each that is
+/// new there under its own name.
+fn copy_items(
+    hwnd: isize,
+    items: &IShellItemArray,
+    target: &IShellItem,
+    dest: &Path,
+    made: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    let n = if dest.starts_with(explorer_core::SHELL) { 0 } else { unsafe { items.GetCount() }.unwrap_or(0) };
+    let new: Vec<(PathBuf, PathBuf)> = (0..n)
+        .filter_map(|i| {
+            let item = unsafe { items.GetItemAt(i) }.ok()?;
+            let leaf = name(&item, SIGDN_PARENTRELATIVEPARSING)?;
+            // A plain name only: an ID on a phone may hold anything.
+            let to = dest.join(Path::new(&leaf).file_name().filter(|f| *f == leaf.as_str())?);
+            let free = std::fs::symlink_metadata(&to).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            free.then_some((shell_path(&name(&item, SIGDN_DESKTOPABSOLUTEPARSING)?), to))
+        })
+        .collect();
+    let r = file_operation(hwnd, |op| unsafe { op.CopyItems(items, target) });
+    made.extend(new.into_iter().filter(|(_, to)| std::fs::symlink_metadata(to).is_ok()));
+    r
 }
 
 /// Copies shell items (files in an archive, on a phone) into the folder `dest`, with Windows' own
 /// progress and conflict dialogs. Blocks; call from a worker thread. `Ok(false)`: cancelled.
-pub fn copy(hwnd: isize, items: &[PathBuf], dest: &Path) -> io::Result<bool> {
+pub fn copy(hwnd: isize, items: &[PathBuf], dest: &Path, made: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<bool> {
     crate::windows::com_init();
     let (arr, target) = (item_array(items)?, item(dest)?);
-    file_operation(hwnd, |op| unsafe { op.CopyItems(&arr, &target) })
+    copy_items(hwnd, &arr, &target, dest, made)
 }
 
 /// Deletes shell items (a phone's files go for good, after the shell's own confirmation).

@@ -3,7 +3,7 @@
 
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -14,12 +14,14 @@ use windows_sys::Win32::UI::Shell::{
     RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, ICONINFO,
-    MF_STRING, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP,
+    AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu,
+    GetCursorPos, HICON, ICONINFO, MF_STRING, MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SetForegroundWindow, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE,
+    WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 const CALLBACK: u32 = WM_APP + 0x51;
+const NAME: &str = "Task Manager (oxidows)";
 const ICON_ID: u32 = 1;
 const SUBCLASS_ID: usize = 0x1d0;
 const MENU_SHOW: usize = 1;
@@ -28,6 +30,9 @@ const SIZE: i32 = 16;
 
 static HWND_V: AtomicUsize = AtomicUsize::new(0);
 static ICON: AtomicUsize = AtomicUsize::new(0);
+/// The message Windows Explorer sends to every window when its taskbar has been made anew, after a
+/// restart: all icons are gone then.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 fn hwnd() -> HWND {
     HWND_V.load(Ordering::Relaxed) as HWND
@@ -84,6 +89,35 @@ fn cpu_icon(pct: f32) -> HICON {
     }
 }
 
+/// Adds the icon. `false`: Windows refused, for instance because the icon is there already.
+fn add(h: HWND, pct: f32, tip: &str) -> bool {
+    let mut d = data(h);
+    d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    d.uCallbackMessage = CALLBACK;
+    d.hIcon = cpu_icon(pct);
+    set_tip(&mut d, tip);
+    // SAFETY: the icon data is fully initialised.
+    let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
+    let unused = if ok { ICON.swap(d.hIcon as usize, Ordering::Relaxed) } else { d.hIcon as usize };
+    if unused != 0 {
+        // SAFETY: an icon made here that nothing shows any more.
+        unsafe { DestroyIcon(unused as HICON) };
+    }
+    ok
+}
+
+fn set_tip(d: &mut NOTIFYICONDATAW, tip: &str) {
+    let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
+    d.szTip[..tip.len()].copy_from_slice(&tip);
+}
+
+/// Whether the icon is in the notification area; puts it back if it got lost.
+fn is_shown(h: HWND) -> bool {
+    // Changes nothing, and fails when there is no such icon.
+    // SAFETY: the icon data is fully initialised.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data(h)) != 0 || add(h, 0.0, NAME) }
+}
+
 fn show_window(h: HWND) {
     // SAFETY: plain window calls on our own window.
     unsafe {
@@ -124,6 +158,9 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _i
         }
         return 0;
     }
+    if msg == TASKBAR_CREATED.load(Ordering::Relaxed) && msg != 0 {
+        add(h, 0.0, NAME);
+    }
     // SAFETY: forwarding to the next handler in the chain.
     unsafe { DefSubclassProc(h, msg, wp, lp) }
 }
@@ -139,18 +176,15 @@ pub fn install(h: isize) -> bool {
         if SetWindowSubclass(h, Some(subclass), SUBCLASS_ID, 0) == 0 {
             return false;
         }
-        let mut d = data(h);
-        d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        d.uCallbackMessage = CALLBACK;
-        d.hIcon = cpu_icon(0.0);
-        let tip: Vec<u16> = "Task Manager (oxidows)".encode_utf16().collect();
-        d.szTip[..tip.len()].copy_from_slice(&tip);
-        if Shell_NotifyIconW(NIM_ADD, &d) == 0 {
+        if !add(h, 0.0, NAME) {
             RemoveWindowSubclass(h, Some(subclass), SUBCLASS_ID);
-            DestroyIcon(d.hIcon);
             return false;
         }
-        ICON.store(d.hIcon as usize, Ordering::Relaxed);
+        let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+        let msg = RegisterWindowMessageW(name.as_ptr());
+        // Explorer has fewer rights than this app run as administrator: let its message in.
+        ChangeWindowMessageFilterEx(h, msg, MSGFLT_ALLOW, null_mut());
+        TASKBAR_CREATED.store(msg, Ordering::Relaxed);
     }
     HWND_V.store(h as usize, Ordering::Relaxed);
     true
@@ -165,11 +199,15 @@ pub fn update(cpu_pct: f32, tip: &str) {
     let mut d = data(h);
     d.uFlags = NIF_ICON | NIF_TIP;
     d.hIcon = cpu_icon(cpu_pct);
-    let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
-    d.szTip[..tip.len()].copy_from_slice(&tip);
+    set_tip(&mut d, tip);
     // SAFETY: modifying our own icon; the previous HICON is destroyed after the swap.
     unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &d);
+        if Shell_NotifyIconW(NIM_MODIFY, &d) == 0 {
+            // Windows Explorer was restarted, or is just being.
+            DestroyIcon(d.hIcon);
+            add(h, cpu_pct, tip);
+            return;
+        }
         let old = ICON.swap(d.hIcon as usize, Ordering::Relaxed);
         if old != 0 {
             DestroyIcon(old as HICON);
@@ -177,10 +215,10 @@ pub fn update(cpu_pct: f32, tip: &str) {
     }
 }
 
-/// Hides the window (it stays reachable from the icon).
+/// Hides the window (it stays reachable from the icon). Without an icon it stays on the taskbar.
 pub fn hide_window() {
     let h = hwnd();
-    if !h.is_null() {
+    if !h.is_null() && is_shown(h) {
         // SAFETY: our own window.
         unsafe { ShowWindow(h, SW_HIDE) };
     }

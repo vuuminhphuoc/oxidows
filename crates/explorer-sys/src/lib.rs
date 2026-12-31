@@ -471,25 +471,27 @@ pub fn opens_in_explorer(ext: &str) -> bool {
 }
 
 /// Copies shell items (files in an archive) into the folder `dest`. Blocks; `Ok(false)`: cancelled.
-pub fn shell_copy(hwnd: isize, items: &[PathBuf], dest: &Path) -> io::Result<bool> {
+/// `made` gets each item with its new copy, also when cancelled part-way; not the ones that
+/// replaced something or got another name.
+pub fn shell_copy(hwnd: isize, items: &[PathBuf], dest: &Path, made: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<bool> {
     #[cfg(windows)]
-    return shell_ns::copy(hwnd, items, dest);
+    return shell_ns::copy(hwnd, items, dest, made);
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, items, dest);
+        let _ = (hwnd, items, dest, made);
         Err(io::Error::new(io::ErrorKind::Unsupported, "the shell namespace needs Windows"))
     }
 }
 
 /// Pastes the clipboard (files, or shell items such as a phone's photos) into `dest`, which
 /// may be a phone folder, through the shell's copy engine. Blocks; call off the UI thread.
-/// `Ok(false)`: cancelled, or nothing to paste.
-pub fn shell_paste(hwnd: isize, dest: &Path) -> io::Result<bool> {
+/// `Ok(false)`: cancelled, or nothing to paste. `made` as in `shell_copy`; nothing after a cut.
+pub fn shell_paste(hwnd: isize, dest: &Path, made: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<bool> {
     #[cfg(windows)]
-    return shell_ns::paste(hwnd, dest);
+    return shell_ns::paste(hwnd, dest, made);
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, dest);
+        let _ = (hwnd, dest, made);
         Err(io::Error::new(io::ErrorKind::Unsupported, "the shell namespace needs Windows"))
     }
 }

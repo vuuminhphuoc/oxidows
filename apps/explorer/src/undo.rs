@@ -27,6 +27,28 @@ pub enum Undoable {
     Recycled(Vec<PathBuf>),
 }
 
+/// What a finished operation means for Ctrl+Z.
+#[derive(Clone, Debug, PartialEq)]
+pub enum After {
+    /// Nothing changed, or as before: the steps recorded so far stay.
+    Keep,
+    Undo(Undoable),
+    /// It changed something that can't be taken back (files replaced, copied under another name).
+    /// The older steps go too: Ctrl+Z right after it would take back one of those instead.
+    Lost,
+}
+
+impl After {
+    /// After a copy or move that ended with `r` and left `rec`.
+    pub fn of(r: &std::io::Result<bool>, rec: Option<Undoable>) -> Self {
+        match rec {
+            Some(u) => Self::Undo(u),
+            None if matches!(r, Ok(true)) => Self::Lost,
+            None => Self::Keep,
+        }
+    }
+}
+
 impl Undoable {
     pub fn label(&self) -> String {
         let n = |k: usize| if k == 1 { String::new() } else { format!(" {k} items") };
@@ -85,6 +107,17 @@ fn by_parent(pairs: impl Iterator<Item = (PathBuf, PathBuf)>) -> Vec<(PathBuf, V
 }
 
 impl App {
+    pub fn after_op(&mut self, a: After) {
+        match a {
+            After::Keep => {}
+            After::Undo(u) => self.push_undo(u),
+            After::Lost => {
+                self.undo_stack.clear();
+                self.redo_stack.clear();
+            }
+        }
+    }
+
     pub fn push_undo(&mut self, u: Undoable) {
         self.undo_stack.push(u);
         if self.undo_stack.len() > DEPTH {
@@ -158,7 +191,14 @@ impl App {
             }
             (Undoable::Copied(pairs), false) => {
                 for (dir, srcs) in by_parent(pairs.iter().cloned()) {
-                    self.run_op_untracked(FileOp::Copy, srcs, Some(dir));
+                    // Out of an archive again.
+                    if srcs.iter().any(|s| s.starts_with(explorer_core::SHELL)) {
+                        self.run_shell_op(String::new(), move |hwnd| {
+                            (explorer_sys::shell_copy(hwnd, &srcs, &dir, &mut Vec::new()), After::Keep)
+                        });
+                    } else {
+                        self.run_op_untracked(FileOp::Copy, srcs, Some(dir));
+                    }
                 }
                 Ok(())
             }
@@ -190,7 +230,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let _ = std::thread::Builder::new().name("file-op".into()).spawn(move || {
             let r = explorer_sys::file_op(op, &sources, dest.as_deref());
-            let _ = tx.send(Msg::OpDone(String::new(), r, None));
+            let _ = tx.send(Msg::OpDone(String::new(), r, After::Keep));
             ctx.request_repaint();
         });
     }
@@ -231,6 +271,17 @@ mod tests {
         assert_eq!(record(FileOp::Move, &sources, Some(&dst), &pre), None);
         assert_eq!(record(FileOp::Delete, &sources, None, &pre), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_older_step_is_never_undone_instead() {
+        let u = Undoable::NewFolder(PathBuf::from("/a"));
+        assert_eq!(After::of(&Ok(true), Some(u.clone())), After::Undo(u.clone()));
+        // Cancelled part-way: what was done can be undone.
+        assert_eq!(After::of(&Ok(false), Some(u.clone())), After::Undo(u));
+        assert_eq!(After::of(&Ok(true), None), After::Lost);
+        assert_eq!(After::of(&Ok(false), None), After::Keep);
+        assert_eq!(After::of(&Err(std::io::Error::other("x")), None), After::Keep);
     }
 
     #[test]

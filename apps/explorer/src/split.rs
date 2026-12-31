@@ -1079,6 +1079,13 @@ impl App {
             }
             return;
         }
+        if mv && paths.iter().any(|p| explorer_core::archive_of(p).is_some()) {
+            self.status = Some(crate::ARCHIVE_READ_ONLY.into());
+            return;
+        }
+        if self.archive_drop(&paths, &dest) {
+            return;
+        }
         self.run_op(if mv { FileOp::Move } else { FileOp::Copy }, paths, Some(dest));
     }
 

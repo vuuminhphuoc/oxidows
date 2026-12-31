@@ -722,10 +722,31 @@ fn a_zip_file_is_browsed_and_copied_out_of() {
     let out = d.join("out");
     fs::create_dir(&out).unwrap();
     let items = [PathBuf::from(&file.name), PathBuf::from(&folder.name)];
-    assert!(explorer_sys::shell_copy(0, &items, &out).unwrap());
+    let mut made = Vec::new();
+    assert!(explorer_sys::shell_copy(0, &items, &out, &mut made).unwrap());
     assert_eq!(fs::read_to_string(out.join("read me.txt")).unwrap(), "hello");
     assert_eq!(fs::read_to_string(out.join("Ảnh cưới").join("một.txt")).unwrap(), "một hai ba");
     assert_eq!(fs::read(out.join("Ảnh cưới").join("deep").join("x.bin")).unwrap(), [7u8; 5000]);
+    // For Ctrl+Z: each item with its copy. A second time nothing is new, so nothing is listed.
+    let copies = [out.join("read me.txt"), out.join("Ảnh cưới")];
+    assert_eq!(made, items.iter().cloned().zip(copies).collect::<Vec<_>>());
+
+    // Items of different folders at once, as in search results: the right ones arrive.
+    let two = d.join("two");
+    fs::create_dir(&two).unwrap();
+    let deep = list(&explorer_core::shell_path(&zip.join("Ảnh cưới").join("deep").to_string_lossy()));
+    let mixed = [PathBuf::from(&file.name), PathBuf::from(named(&deep, "x.bin").name)];
+    assert!(explorer_sys::shell_copy(0, &mixed, &two, &mut Vec::new()).unwrap());
+    assert_eq!(fs::read_to_string(two.join("read me.txt")).unwrap(), "hello");
+    assert_eq!(fs::read(two.join("x.bin")).unwrap(), [7u8; 5000]);
+
+    // Windows' own menu offers nothing there that would change the archive.
+    for (dir, items) in [(&place, &items[..1]), (&place, &items[..]), (&place, &mixed[..]), (&place, &[][..])] {
+        let verbs = explorer_sys::shell_menu_verbs(dir, items).unwrap();
+        println!("menu for {items:?}: {verbs:?}");
+        assert!(items.is_empty() || verbs.iter().any(|v| v == "copy"), "{verbs:?}");
+        assert!(verbs.iter().all(|v| ["open", "explore", "copy", "extract", "properties"].contains(&v.as_str())));
+    }
     // The archive is as it was.
     assert_eq!(fs::read(&zip).unwrap(), before);
     w.store(true, Ordering::Relaxed);
