@@ -68,3 +68,4 @@ cargo build --release -p oxi-explorer --target x86_64-pc-windows-gnu   # cross f
 `OXI_EXPLORER_NEARBY=1` opens the Nearby sharing window at start, `OXI_EXPLORER_QUICK=<file>` quick look on that file.
 `cargo run -p oxi-share --example peer -- "Name" [files]` runs a stand-in LocalSend device for testing.
 `OXI_EXPLORER_IN_USE=<file>` asks at start which apps have that file open.
+`OXI_EXPLORER_ORIGIN=<file>` opens "Where is this from?" for that file at start.
