@@ -58,9 +58,9 @@ type Sorts = (
 /// Shared with the sampler thread. 0 = paused.
 static INTERVAL_MS: AtomicU64 = AtomicU64::new(1000);
 /// The sampler reads services, sessions and connections only while their tab is open.
+static WANT_CONNECTIONS: AtomicBool = AtomicBool::new(false);
 static WANT_SERVICES: AtomicBool = AtomicBool::new(false);
 static WANT_SESSIONS: AtomicBool = AtomicBool::new(false);
-static WANT_CONNECTIONS: AtomicBool = AtomicBool::new(false);
 /// Started by the run-as-administrator task: the window must take the foreground itself.
 static FOCUS_ON_START: AtomicBool = AtomicBool::new(false);
 /// The command line of the start that handed over to the task (it can't pass one on).
@@ -440,9 +440,9 @@ impl App {
         INTERVAL_MS.store(interval.unwrap_or(settings.interval_ms), Ordering::Relaxed);
         recorder::configure(settings.timeline, settings.timeline_days);
         let tab = Tab::initial(&settings.default_tab);
+        WANT_CONNECTIONS.store(tab == Tab::Connections, Ordering::Relaxed);
         WANT_SERVICES.store(tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(tab == Tab::Users, Ordering::Relaxed);
-        WANT_CONNECTIONS.store(tab == Tab::Connections, Ordering::Relaxed);
         let (tx, rx) = channel();
         spawn_sampler(cc.egui_ctx.clone(), tx);
         let status = Status::default();
