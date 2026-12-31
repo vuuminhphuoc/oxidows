@@ -55,8 +55,8 @@ jobs:
       - name: Out of sight
         shell: pwsh
         run: |
-          ./scripts/hidden.ps1 -Exe target/release/oxi-taskmgr.exe -Name taskmgr -Taskmgr -ReportOnly
-          ./scripts/hidden.ps1 -Exe target/release/oxi-explorer.exe -Name explorer -ReportOnly
+          ./scripts/hidden.ps1 -Exe target/release/oxi-taskmgr.exe -Name taskmgr -Taskmgr
+          ./scripts/hidden.ps1 -Exe target/release/oxi-explorer.exe -Name explorer
         timeout-minutes: 10
       # Real mouse input on the runner's desktop: oxi-explorer drags files out to another program
       # and takes a drop from one (see scripts/dnd-test.ps1).

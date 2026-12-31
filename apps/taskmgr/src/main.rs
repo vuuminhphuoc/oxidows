@@ -21,9 +21,8 @@ mod table;
 mod timeline;
 mod users;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,6 +57,8 @@ static INTERVAL_MS: AtomicU64 = AtomicU64::new(1000);
 /// The sampler reads services / sessions only while their tab is open.
 static WANT_SERVICES: AtomicBool = AtomicBool::new(false);
 static WANT_SESSIONS: AtomicBool = AtomicBool::new(false);
+/// The window (a raw HWND) once there is one, for the sampler to see whether anybody can see it.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// Started by the run-as-administrator task: the window must take the foreground itself.
 static FOCUS_ON_START: AtomicBool = AtomicBool::new(false);
 /// The command line of the start that handed over to the task (it can't pass one on).
@@ -239,7 +240,7 @@ impl Status {
 }
 
 struct App {
-    rx: Receiver<Result<Arc<Snapshot>, String>>,
+    latest: Arc<Latest>,
     snapshot: Arc<Snapshot>,
     error: Option<String>,
     search: String,
@@ -273,16 +274,86 @@ struct App {
     frames_since: Instant,
 }
 
+/// The newest snapshot, or why there is none, until the window picks it up. One place and not a
+/// queue: nobody picks up anything while the window is minimized, which can be for days.
+type Latest = Mutex<Option<Result<Arc<Snapshot>, String>>>;
+
+/// Asks for a frame when there is something new to draw, unless nobody can see the window.
+struct Drawing {
+    ctx: egui::Context,
+    /// The window is out of sight.
+    stopped: bool,
+    /// Something new came while it was.
+    waiting: bool,
+    timing: bool,
+}
+
+impl Drawing {
+    /// How often a window out of sight is looked at again, so how old its picture can be when it
+    /// comes back from behind another one.
+    const LOOK: Duration = Duration::from_millis(250);
+
+    fn new(ctx: egui::Context, timing: bool) -> Self {
+        Self { ctx, stopped: false, waiting: false, timing }
+    }
+
+    /// There is a new snapshot.
+    fn new_data(&mut self) {
+        let was_stopped = self.stopped;
+        self.look();
+        if self.stopped && was_stopped {
+            self.waiting = true;
+        } else {
+            // Also once more when it has just gone out of sight, so `App::logic` sees it minimized.
+            self.waiting = false;
+            self.draw();
+        }
+    }
+
+    /// Sleeps, and draws what came meanwhile as soon as the window is back in sight.
+    fn sleep(&mut self, time: Duration) {
+        let mut left = time;
+        while self.stopped && !left.is_zero() {
+            let nap = left.min(Self::LOOK);
+            thread::sleep(nap);
+            left -= nap;
+            self.look();
+            if !self.stopped && std::mem::take(&mut self.waiting) {
+                self.draw();
+            }
+        }
+        thread::sleep(left);
+    }
+
+    fn look(&mut self) {
+        let stopped = !ui_common::sight::in_sight(WINDOW.load(Ordering::Relaxed));
+        if self.timing && stopped != self.stopped {
+            eprintln!("{}", if stopped { "drawing stopped: the window is out of sight" } else { "drawing again" });
+        }
+        self.stopped = stopped;
+    }
+
+    fn draw(&self) {
+        // A zero-delay request makes egui paint two frames; a tiny delay paints one, which
+        // halves idle CPU where rendering is expensive (software rendering in VMs and RDP).
+        self.ctx.request_repaint_after(Duration::from_millis(1));
+    }
+}
+
 /// Collects on its own thread so a slow OS call never blocks a frame. The UI only repaints when
-/// a new snapshot arrives (or on input), which keeps idle CPU near zero.
-fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) {
+/// a new snapshot arrives (or on input), which keeps idle CPU near zero, and not at all while the
+/// window is out of sight. The sampling itself, the timeline and the tray icon go on.
+fn spawn_sampler(ctx: egui::Context, latest: Weak<Latest>) {
     thread::Builder::new()
         .name("sampler".into())
         .spawn(move || {
             let mut collector = match taskmgr_sys::Collector::new() {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
+                    if let Some(l) = latest.upgrade() {
+                        put(&l, Err(e.to_string()));
+                    }
+                    ctx.request_repaint();
                     return;
                 }
             };
@@ -290,12 +361,13 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
             let mut fps = taskmgr_core::FpsTracker::default();
             let mut first = true;
             let timing = std::env::var_os("OXI_TASKMGR_TIMING").is_some();
+            let mut drawing = Drawing::new(ctx, timing);
             let (mut n, mut spent, mut since) = (0u32, Duration::ZERO, Instant::now());
             loop {
                 let ms = INTERVAL_MS.load(Ordering::Relaxed);
                 if ms == 0 && !first {
                     recorder::paused();
-                    thread::sleep(Duration::from_millis(200));
+                    drawing.sleep(Duration::from_millis(200));
                     continue;
                 }
                 let extras = Extras {
@@ -374,22 +446,25 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
                         &format!("Task Manager (oxidows)\nCPU: {:.0}%  Memory: {mem:.0}%", sys.cpu_pct),
                     );
                 }
-                if tx.send(msg).is_err() {
+                let Some(l) = latest.upgrade() else {
                     return; // window closed
-                }
-                // A zero-delay request makes egui paint two frames; a tiny delay paints one, which
-                // halves idle CPU where rendering is expensive (software rendering in VMs and RDP).
-                ctx.request_repaint_after(Duration::from_millis(1));
+                };
+                put(&l, msg);
+                drawing.new_data();
                 if first {
                     // A second sample right away gives real CPU % on screen within ~250 ms.
                     first = false;
                     thread::sleep(Duration::from_millis(250));
                 } else {
-                    thread::sleep(Duration::from_millis(ms.max(250)));
+                    drawing.sleep(Duration::from_millis(ms.max(250)));
                 }
             }
         })
         .expect("spawn sampler thread");
+}
+
+fn put(latest: &Latest, msg: Result<Arc<Snapshot>, String>) {
+    *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
 }
 
 impl App {
@@ -426,12 +501,12 @@ impl App {
         let tab = Tab::initial(&settings.default_tab);
         WANT_SERVICES.store(tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(tab == Tab::Users, Ordering::Relaxed);
-        let (tx, rx) = channel();
-        spawn_sampler(cc.egui_ctx.clone(), tx);
+        let latest = Arc::new(Latest::default());
+        spawn_sampler(cc.egui_ctx.clone(), Arc::downgrade(&latest));
         let status = Status::default();
         let icons = icons::Icons::new(&cc.egui_ctx);
         Self {
-            rx,
+            latest,
             snapshot: Arc::default(),
             error: None,
             search: String::new(),
@@ -521,21 +596,21 @@ impl App {
         }
     }
 
-    fn drain(&mut self) {
-        while let Ok(msg) = self.rx.try_recv() {
-            match msg {
-                Ok(s) => {
-                    self.snapshot = s;
-                    self.error = None;
-                    if !self.first_data_logged && !self.snapshot.processes.is_empty() {
-                        self.first_data_logged = true;
-                        if std::env::var_os("OXI_TASKMGR_TIMING").is_some() {
-                            eprintln!("first process list after {} ms", self.started.elapsed().as_millis());
-                        }
+    fn take_latest(&mut self) {
+        let msg = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match msg {
+            Some(Ok(s)) => {
+                self.snapshot = s;
+                self.error = None;
+                if !self.first_data_logged && !self.snapshot.processes.is_empty() {
+                    self.first_data_logged = true;
+                    if std::env::var_os("OXI_TASKMGR_TIMING").is_some() {
+                        eprintln!("first process list after {} ms", self.started.elapsed().as_millis());
                     }
                 }
-                Err(e) => self.error = Some(e),
             }
+            Some(Err(e)) => self.error = Some(e),
+            None => {}
         }
     }
 }
@@ -823,8 +898,15 @@ impl eframe::App for App {
         taskmgr_sys::shutdown();
     }
 
+    /// Before every frame, and alone while the window is minimized: eframe calls no `ui` then.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_latest();
+        if self.settings.hide_when_minimized && ctx.input(|i| i.viewport().minimized == Some(true)) {
+            taskmgr_sys::tray::hide_window();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.drain();
         self.icons.poll(ui.ctx());
         // Started by the run-as-administrator task: take the foreground once the window shows
         // (the start that handed over allowed it).
@@ -836,6 +918,7 @@ impl eframe::App for App {
             && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw()
         {
             self.hwnd = w.hwnd.get();
+            WINDOW.store(self.hwnd, Ordering::Relaxed);
             if !self.tray {
                 self.tray = true;
                 taskmgr_sys::tray::install(self.hwnd);
@@ -848,9 +931,6 @@ impl eframe::App for App {
         }
         if self.status.used.swap(false, Ordering::Relaxed) && self.settings.minimize_on_use {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        if self.settings.hide_when_minimized && ui.ctx().input(|i| i.viewport().minimized == Some(true)) {
-            taskmgr_sys::tray::hide_window();
         }
         if self.first_data_logged && std::env::var_os("OXI_TASKMGR_TIMING").is_some() {
             self.frames += 1;

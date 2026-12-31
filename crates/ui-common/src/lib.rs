@@ -9,6 +9,7 @@ mod menu;
 pub mod mica;
 pub mod motion;
 mod renderer;
+pub mod sight;
 mod sort;
 pub mod theme;
 pub mod update;
