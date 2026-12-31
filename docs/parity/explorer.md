@@ -117,7 +117,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Paste shortcut | ✅ | through the shell menu |
 | Rename (F2), selects name without extension | ✅ | |
 | Batch rename | ✅ | "name (1).ext", "name (2).ext"…; one Undo puts all back |
-| Delete to Recycle Bin, Shift+Delete permanently | ✅ | |
+| Delete to Recycle Bin, Shift+Delete permanently | ✅ | Windows asks before a permanent delete |
 | Native progress, conflict and Undo dialogs | ✅ | `SHFileOperationW` |
 | Undo / Redo (Ctrl+Z / Ctrl+Y) inside the app | ✅ | rename, new folder, copy, move, delete to Recycle Bin |
 | New folder (Ctrl+Shift+N) | ✅ | made at once as "New folder" and renamed in place, as in Windows 11 (also New ▸ file types) |
