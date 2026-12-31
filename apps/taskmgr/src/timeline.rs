@@ -19,8 +19,8 @@ use ui_common::{Palette, SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header, them
 
 use crate::recorder;
 
-/// Points of every app's trend line.
-const TREND_POINTS: usize = 120;
+/// Points of every app's trend line, at most one per minute.
+const TREND_POINTS: u32 = 120;
 const MB: f64 = 1024.0 * 1024.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,16 +68,24 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
-        Column::exact(match self {
-            Col::Name => return Column::remainder().at_least(130.0).clip(true),
+    /// The width of the column; of Name, the least it needs.
+    fn width(self) -> f32 {
+        match self {
+            Col::Name => 110.0,
             Col::Trend => 64.0,
             Col::Cpu | Col::Peak => 54.0,
             Col::Memory => 68.0,
             Col::Disk => 74.0,
             Col::Network => 78.0,
             Col::Gpu => 50.0,
-        })
+        }
+    }
+
+    fn column(self) -> Column {
+        match self {
+            Col::Name => Column::remainder().at_least(self.width()).clip(true),
+            _ => Column::exact(self.width()),
+        }
     }
 
     fn of(metric: Metric) -> Col {
@@ -293,8 +301,14 @@ impl State {
             let _ = loader.tx.send(Job::Names(view::busiest(&self.rows, from, to, 5)));
         }
         let (a, b) = self.selected();
-        let q =
-            Query { from: a, to: b, trend_from: from, trend_to: to, trend_points: TREND_POINTS, metric: self.metric };
+        let q = Query {
+            from: a,
+            to: b,
+            trend_from: from,
+            trend_to: to,
+            trend_points: TREND_POINTS.min(self.span) as usize,
+            metric: self.metric,
+        };
         if self.loaded && self.asked.as_ref() != Some(&q) {
             self.asked = Some(q.clone());
             let _ = loader.tx.send(Job::Apps(q));
@@ -354,6 +368,11 @@ impl State {
         } else {
             format!("{} to {}, {end}", self.when(from), self.day(to))
         }
+    }
+
+    /// A gap ends when the next minute recorded begins, as its label in the chart says.
+    fn when_gap(&self, g: &Gap) -> String {
+        self.when_range(g.from, g.to + 1)
     }
 
     fn set_metric(&mut self, m: Metric) {
@@ -634,9 +653,17 @@ impl State {
             Some(a) if self.app_line(max).is_some() => format!("{title}; {} drawn over it", a.name),
             _ => title,
         };
-        painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, title, small.clone(), p.text_secondary);
         let top = if self.metric == Metric::Network { format_bits_per_sec(f64::from(max)) } else { "100%".into() };
-        painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, top, small.clone(), p.text_secondary);
+        // On a backing of their own, so the chosen moment's line and tall peaks don't run through them.
+        let back = p.content.gamma_multiply(0.85);
+        let top = painter.layout_no_wrap(top, small.clone(), p.text_secondary);
+        let top_at = Rect::from_min_size(pos2(rect.right() - 6.0 - top.size().x, rect.top() + 4.0), top.size());
+        let title = one_line(ui, &title, small.clone(), p.text_secondary, top_at.left() - rect.left() - 18.0);
+        let title_at = Rect::from_min_size(rect.left_top() + vec2(6.0, 4.0), title.size());
+        for (at, text) in [(title_at, title), (top_at, top)] {
+            painter.rect_filled(at.expand2(vec2(3.0, 1.0)), 2.0, back);
+            painter.galley(at.min, text, p.text_secondary);
+        }
 
         // Marks over the busiest periods, the time axis, and the moment's time on it.
         let painter = ui.painter_at(outer);
@@ -668,11 +695,8 @@ impl State {
     fn point_at(&mut self, ui: &Ui, resp: &Response, scale: &Scale, n: usize, gaps: &[Gap]) {
         let (from, to) = self.view();
         let bucket = |x: f32| {
-            let i = (((x - scale.rect.left()) / scale.rect.width()).clamp(0.0, 0.999_9) * n as f32) as u32;
-            let (len, n) = (u64::from(to - from + 1), n as u64);
-            let start = from + (u64::from(i) * len / n) as u32;
-            let end = from + ((u64::from(i) + 1) * len / n) as u32;
-            (start, end.max(start + 1) - 1)
+            let i = (((x - scale.rect.left()) / scale.rect.width()).clamp(0.0, 1.0) * n as f32) as usize;
+            view::bucket_minutes(i, from, to, n)
         };
         if resp.drag_started()
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
@@ -719,7 +743,7 @@ impl State {
             None => {
                 let why = gaps.iter().find(|g| g.from <= b && a <= g.to);
                 match why {
-                    Some(g) => format!("{}\n{}", g.kind.label(), self.when_range(g.from, g.to)),
+                    Some(g) => format!("{}\n{}", g.kind.label(), self.when_gap(g)),
                     None => self.when_range(a, b),
                 }
             }
@@ -899,14 +923,22 @@ impl State {
             let gaps = view::gaps(&self.rows, from, to, self.now);
             ui.add_space(12.0);
             let text = gaps.first().map_or("Nothing was recorded here.".to_string(), |g| {
-                format!("{}: {}.", g.kind.label(), self.when_range(g.from, g.to))
+                format!("{}: {}.", g.kind.label(), self.when_gap(g))
             });
             ui.label(RichText::new(text).color(p.text_secondary));
             return;
         }
         let apps = self.sorted();
         let network = self.answer.apps.iter().any(|a| a.used.net > 0.0) || self.answer.others.net > 0.0;
-        let cols: Vec<Col> = Col::ALL.into_iter().filter(|c| *c != Col::Network || network).collect();
+        let mut cols: Vec<Col> = Col::ALL.into_iter().filter(|c| *c != Col::Network || network).collect();
+        fit_columns(
+            &mut cols,
+            Col::of(self.metric),
+            ui.available_width() - ui.spacing().scroll.allocated_width(),
+            ui.spacing().item_spacing.x,
+        );
+        // Text that can be selected takes the click, and the row would not get it.
+        ui.style_mut().interaction.selectable_labels = false;
         let others = self.filter.trim().is_empty() && self.answer.others.count > 0;
         let mem_total = self.rows.last().map_or(0.0, |m| m.mem_total_mb).max(1.0);
         let color = color_of(self.metric);
@@ -961,14 +993,7 @@ impl State {
                             Col::Name => match app {
                                 Some(a) => {
                                     self.icons.show_path(ui, &full_path(&a.def.path));
-                                    ui.label(&a.def.name).on_hover_text(if a.def.path.is_empty() {
-                                        a.def.name.clone()
-                                    } else {
-                                        full_path(&a.def.path)
-                                    });
-                                    if used.count > 1 {
-                                        ui.label(RichText::new(used.count.to_string()).color(p.text_secondary));
-                                    }
+                                    app_name(ui, a, used.count);
                                 }
                                 None => {
                                     ui.add_space(crate::icons::SIZE + 10.0);
@@ -1058,6 +1083,43 @@ impl State {
             self.sort.apply(o).then_with(|| cmp_text(&a.def.name, &b.def.name))
         });
         v
+    }
+}
+
+/// Leaves out the columns a narrow window has no room for, the least needed first: the table has
+/// no sideways scrolling, so a column that doesn't fit can't be reached. `keep` always stays.
+fn fit_columns(cols: &mut Vec<Col>, keep: Col, room: f32, gap: f32) {
+    let needed = |cols: &[Col]| cols.iter().map(|c| c.width() + gap).sum::<f32>() - gap;
+    for c in [Col::Trend, Col::Peak, Col::Network, Col::Gpu] {
+        if needed(cols) <= room {
+            return;
+        }
+        cols.retain(|x| *x != c || c == keep);
+    }
+}
+
+/// `text` on one line, shortened with "…" to `width`.
+fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+/// An app's name and its number of processes. A long name is shortened, never the number.
+fn app_name(ui: &mut Ui, a: &AppUse, count: u16) {
+    let p = Palette::of(ui);
+    let font = FontId::proportional(theme::BODY);
+    let count = (count > 1).then(|| ui.painter().layout_no_wrap(count.to_string(), font.clone(), p.text_secondary));
+    let taken = count.as_ref().map_or(0.0, |g| g.size().x + ui.spacing().item_spacing.x);
+    let name = one_line(ui, &a.def.name, font, p.text, ui.available_width() - taken);
+    let path = full_path(&a.def.path);
+    let tip = if path.is_empty() { a.def.name.clone() } else { format!("{}\n{path}", a.def.name) };
+    let (rect, resp) = ui.allocate_exact_size(name.size(), Sense::hover());
+    ui.painter().galley(rect.min, name, p.text);
+    resp.on_hover_text(tip);
+    if let Some(g) = count {
+        let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+        ui.painter().galley(rect.min, g, p.text_secondary);
     }
 }
 
@@ -1349,6 +1411,22 @@ mod tests {
         for c in Col::ALL {
             assert_eq!(Col::from_key(c.key()), (c != Col::Trend).then_some(c));
         }
+    }
+
+    #[test]
+    fn narrow_windows_keep_every_column_reachable() {
+        let fit = |network: bool, room: f32| {
+            let mut v: Vec<Col> = Col::ALL.into_iter().filter(|c| *c != Col::Network || network).collect();
+            fit_columns(&mut v, Col::Network, room, 8.0);
+            v
+        };
+        assert_eq!(fit(false, 600.0).len(), 7);
+        // The narrowest window (560 px) leaves about 480.
+        assert_eq!(fit(false, 480.0), [Col::Name, Col::Cpu, Col::Peak, Col::Memory, Col::Disk, Col::Gpu]);
+        assert_eq!(fit(true, 480.0), [Col::Name, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu]);
+        assert_eq!(fit(true, 700.0).len(), 8);
+        // The column of the chosen figure is never the one to go.
+        assert!(fit(true, 100.0).contains(&Col::Network));
     }
 
     #[test]

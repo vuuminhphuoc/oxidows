@@ -54,10 +54,9 @@ pub fn highest(rows: &[SysMinute], from: u32, to: u32, metric: Metric) -> Option
 /// where nothing was recorded, so a gap is never drawn as zero.
 pub fn buckets(rows: &[SysMinute], from: u32, to: u32, n: usize, metric: Metric) -> Vec<Option<Level>> {
     let n = n.max(1);
-    let span = f64::from(to.saturating_sub(from)) + 1.0;
     let mut acc = vec![(0f64, 0f64, 0f32); n];
     for m in slice(rows, from, to) {
-        let i = bucket_of(m.minute, from, span, n);
+        let i = bucket_of(m.minute, from, to, n);
         let (l, w) = (metric.of(m), f64::from(m.secs.max(1)));
         let a = &mut acc[i];
         a.0 += f64::from(l.avg) * w;
@@ -67,8 +66,21 @@ pub fn buckets(rows: &[SysMinute], from: u32, to: u32, n: usize, metric: Metric)
     acc.into_iter().map(|(sum, w, peak)| (w > 0.0).then(|| Level::new((sum / w) as f32, peak))).collect()
 }
 
-fn bucket_of(minute: u32, from: u32, span: f64, n: usize) -> usize {
-    ((f64::from(minute.saturating_sub(from)) / span * n as f64) as usize).min(n - 1)
+/// Whole numbers throughout: a fraction rounded down would put some minutes one step early and
+/// leave steps empty, which look like gaps.
+fn bucket_of(minute: u32, from: u32, to: u32, n: usize) -> usize {
+    let span = u64::from(to.saturating_sub(from)) + 1;
+    ((u64::from(minute.saturating_sub(from)) * n as u64 / span) as usize).min(n - 1)
+}
+
+/// The first and last minute of step `i` of [`buckets`]. With more steps than minutes, some steps
+/// have none of their own and get the next one.
+pub fn bucket_minutes(i: usize, from: u32, to: u32, n: usize) -> (u32, u32) {
+    let (n, span) = (n.max(1) as u64, u64::from(to.saturating_sub(from)) + 1);
+    let start_of = |i: u64| from + (i * span).div_ceil(n).min(span) as u32;
+    let i = (i as u64).min(n - 1);
+    let start = start_of(i).min(to.max(from));
+    (start, start_of(i + 1).max(start + 1) - 1)
 }
 
 /// Why there is nothing to show for a while.
@@ -350,8 +362,7 @@ impl Summary {
     pub fn add(&mut self, m: &SysMinute, apps: impl Iterator<Item = (Option<usize>, AppMinute)>) {
         let w = f64::from(m.secs.max(1));
         let (listed, trended) = (self.listed(m.minute), self.trended(m.minute));
-        let span = f64::from(self.q.trend_to.saturating_sub(self.q.trend_from)) + 1.0;
-        let point = bucket_of(m.minute, self.q.trend_from, span, self.trend_weight.len());
+        let point = bucket_of(m.minute, self.q.trend_from, self.q.trend_to, self.trend_weight.len());
         if listed {
             self.weight += w;
             self.minutes += 1;
@@ -400,6 +411,7 @@ pub fn top_app(a: &Answer, metric: Metric) -> Option<&AppUse> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::DAY;
     use super::*;
 
     fn at(minute: u32, cpu: f32) -> SysMinute {
@@ -436,6 +448,36 @@ mod tests {
         // More points than minutes: the ones between are empty, none is lost.
         assert_eq!(buckets(&rows[..3], 0, 2, 10, Metric::Cpu).iter().flatten().count(), 3);
         assert_eq!(buckets(&[], 0, 0, 0, Metric::Cpu), [None]);
+    }
+
+    #[test]
+    fn a_step_per_minute_leaves_none_empty() {
+        // The chart is often one step per minute wide; a rounding error here drew false gaps.
+        for span in [60, 360, DAY] {
+            let rows: Vec<SysMinute> = (0..span).map(|m| at(29_977_325 + m, 10.0)).collect();
+            let (from, to) = (rows[0].minute, rows[0].minute + span - 1);
+            for n in [span as usize, span as usize - 1, 47, 1] {
+                assert!(buckets(&rows, from, to, n, Metric::Cpu).iter().all(Option::is_some), "{span} in {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn steps_know_their_minutes() {
+        for (from, to, n) in
+            [(100, 459, 360), (100, 459, 359), (100, 1539, 450), (7, 66, 60), (7, 7, 1), (0, 43_199, 311)]
+        {
+            let mut next = from;
+            for i in 0..n {
+                let (a, b) = bucket_minutes(i, from, to, n);
+                assert_eq!(a, next, "step {i} of {n}");
+                assert!((a..=b).all(|m| bucket_of(m, from, to, n) == i), "step {i} of {n}");
+                next = b + 1;
+            }
+            assert_eq!(next, to + 1);
+        }
+        // More steps than minutes: always a minute of the range.
+        assert!((0..9).all(|i| (5..=7).contains(&bucket_minutes(i, 5, 7, 9).0)));
     }
 
     #[test]

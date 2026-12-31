@@ -385,20 +385,21 @@ pub fn show(
 fn timeline(ui: &mut Ui, s: &mut Settings, status: &Status) {
     let hint = ui_common::Palette::of(ui).text_secondary;
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            let label = |on| if on { "Record while Task Manager is open" } else { "Off" };
-            egui::ComboBox::from_id_salt("timeline").selected_text(label(s.timeline)).show_ui(ui, |ui| {
-                ui.selectable_value(&mut s.timeline, false, label(false));
-                ui.selectable_value(&mut s.timeline, true, label(true));
-            });
-            egui::ComboBox::from_id_salt("timeline_days")
-                .selected_text(format!("Keep {} days", s.timeline_days))
-                .show_ui(ui, |ui| {
-                    for d in TIMELINE_DAYS {
-                        ui.selectable_value(&mut s.timeline_days, d, format!("Keep {d} days"));
-                    }
-                });
+        // One below the other: side by side they are wider than a narrow window, and the hints below
+        // would then be cut off too.
+        let label = |on| if on { "Record while Task Manager is open" } else { "Off" };
+        egui::ComboBox::from_id_salt("timeline").selected_text(label(s.timeline)).show_ui(ui, |ui| {
+            ui.selectable_value(&mut s.timeline, false, label(false));
+            ui.selectable_value(&mut s.timeline, true, label(true));
         });
+        egui::ComboBox::from_id_salt("timeline_days").selected_text(format!("Keep {} days", s.timeline_days)).show_ui(
+            ui,
+            |ui| {
+                for d in TIMELINE_DAYS {
+                    ui.selectable_value(&mut s.timeline_days, d, format!("Keep {d} days"));
+                }
+            },
+        );
         ui.label(
             RichText::new(
                 "Saves which apps used the PC, minute by minute, on this PC only. With Hide when minimized on, it \
