@@ -33,7 +33,7 @@ Each app can take over the Windows shortcuts that open its original, and give th
 
 | App | Where | Takes over | Needs |
 | --- | --- | --- | --- |
-| Task Manager | Settings > Default app > Set as default | Ctrl+Shift+Esc, Ctrl+Alt+Del > Task Manager, taskbar right-click > Task Manager, anything that runs `taskmgr.exe` | administrator (Windows asks) |
+| Task Manager | Settings > System > Set as default | Ctrl+Shift+Esc, Ctrl+Alt+Del > Task Manager, taskbar right-click > Task Manager, anything that runs `taskmgr.exe` | administrator (Windows asks) |
 | File Explorer | `…` > Options > Set as default | Win+E, opening a folder or drive from the desktop, Start, Run or another app | nothing, your account only |
 
 Explorer never replaces the shell: the taskbar, Start and the desktop stay File Explorer's.
@@ -53,10 +53,12 @@ the opposite; add `--quiet` to skip the message box).
 
 ## One look for every app
 
-All apps share [`crates/ui-common`](crates/ui-common): a Windows 11 theme (Mica-grey chrome, the
-user's accent color, 4 px corners, Segoe UI), light/dark following the system or the app's setting,
-one icon set (`ui_common::Icon`), the same navigation rows, toolbar buttons and page titles, and app
-icons drawn as one family. A new app calls `ui_common::setup(ctx, theme)` once and uses those widgets.
+All apps share [`crates/ui-common`](crates/ui-common): the theme (the user's accent color, Segoe UI),
+light/dark following the system or the app's setting, one icon set (`ui_common::Icon`), the same
+navigation rows and toolbar buttons, and app icons drawn as one family. A new app calls
+`ui_common::setup(ctx, theme)` once and uses those widgets. The palette is Windows 11's; Task Manager
+picks its own with `ui_common::set_look(Look::Oxi)`: content on cards, one color per resource, and
+quieter lines.
 
 ## Speed and memory
 

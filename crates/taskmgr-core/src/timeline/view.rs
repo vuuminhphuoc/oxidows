@@ -111,8 +111,12 @@ impl GapKind {
 /// Missing minutes, inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gap {
+    /// Its part in the range asked for.
     pub from: u32,
     pub to: u32,
+    /// All of it: it may begin before the range and end after it.
+    pub start: u32,
+    pub end: u32,
     pub kind: GapKind,
 }
 
@@ -122,9 +126,10 @@ pub fn gaps(rows: &[SysMinute], from: u32, to: u32, now: u32) -> Vec<Gap> {
     let mut out = Vec::new();
     let to = to.min(now.saturating_sub(1));
     let mut push = |a: u32, b: u32, kind| {
+        let (start, end) = (a, b.min(now.saturating_sub(1)));
         let (a, b) = (a.max(from), b.min(to));
         if a <= b {
-            out.push(Gap { from: a, to: b, kind });
+            out.push(Gap { from: a, to: b, start, end, kind });
         }
     };
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
@@ -519,13 +524,15 @@ mod tests {
         );
         // A range inside a gap, and one that starts right after a row.
         assert_eq!(g(120, 130, 601), [(120, 130, Asleep)]);
+        let whole = |from, to| gaps(&rows, from, to, 601).first().map(|g| (g.start, g.end));
+        assert_eq!((whole(120, 130), whole(550, 560)), (Some((102, 199)), Some((501, 600))));
         assert_eq!(g(101, 101, 601), []);
         // The minute being recorded, and the one being written, are no gap.
         assert_eq!(g(500, 600, 502), []);
-        assert_eq!(gaps(&[], 1, 5, 100), [Gap { from: 1, to: 5, kind: NoData }]);
+        assert_eq!(gaps(&[], 1, 5, 100), [Gap { from: 1, to: 5, start: 1, end: 5, kind: NoData }]);
         // Started again right after a restart that took less than the gap.
         let r = [at(10, 1.0), start(20, 20)];
-        assert_eq!(gaps(&r, 0, 20, 21)[1..], [Gap { from: 11, to: 19, kind: Off }]);
+        assert_eq!(gaps(&r, 0, 20, 21)[1..], [Gap { from: 11, to: 19, start: 11, end: 19, kind: Off }]);
     }
 
     #[test]

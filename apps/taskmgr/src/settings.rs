@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use std::sync::{Arc, Mutex};
 
-use egui::{RichText, Ui};
+use egui::{Align, InnerResponse, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use ui_common::{Palette, theme};
 
 use crate::Status;
 use crate::columns::{self, TableColumn};
@@ -275,7 +276,95 @@ impl Settings {
     }
 }
 
-/// Draws the page. Returns true when something changed (the caller saves and applies it).
+/// A group of settings: its name, and a card with a row for each of them.
+struct Rows<'a> {
+    ui: &'a mut Ui,
+    first: bool,
+}
+
+/// The room at the left and right of a row.
+const EDGE: f32 = 14.0;
+
+fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Rows<'_>)) {
+    let p = Palette::of(ui);
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).font(theme::semibold(theme::BODY)));
+    egui::Frame::new().fill(p.content).stroke(Stroke::new(1.0, p.divider)).corner_radius(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(&mut Rows { ui, first: true });
+    });
+    ui.add_space(6.0);
+}
+
+impl Rows<'_> {
+    /// Anything in a row of its own.
+    fn any<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        let ui = &mut *self.ui;
+        if !std::mem::take(&mut self.first) {
+            let line = Palette::of(ui).divider;
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, line));
+        }
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(EDGE as i8, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+    }
+
+    /// A setting: its name and what there is to know about it at the left, `control` at the right.
+    fn row(&mut self, name: &str, hint: &str, control: impl FnOnce(&mut Ui)) -> Response {
+        let r = self.any(|ui| {
+            let p = Palette::of(ui);
+            let height = if hint.is_empty() { 28.0 } else { 36.0 };
+            let size = vec2(ui.available_width(), height);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                control(ui);
+                ui.add_space(8.0);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    // The text of a switch's row is part of a button.
+                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.add_space(if hint.is_empty() { (height - 18.0) / 2.0 } else { 0.0 });
+                    ui.label(name);
+                    if !hint.is_empty() {
+                        ui.label(RichText::new(hint).small().color(p.text_secondary));
+                    }
+                });
+            });
+        });
+        r.response
+    }
+
+    /// A setting that is on or off. A click anywhere on its row turns it over.
+    fn switch(&mut self, on: &mut bool, name: &str, hint: &str, enabled: bool) {
+        const SIZE: Vec2 = vec2(40.0, 20.0);
+        let mut at = Rect::NOTHING;
+        let r = self.row(name, hint, |ui| at = ui.allocate_exact_size(SIZE, Sense::hover()).0);
+        let ui = &mut *self.ui;
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let r = ui.interact(r.rect, ui.id().with(name), sense);
+        if r.clicked() {
+            *on = !*on;
+        }
+        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *on, name));
+        let p = Palette::of(ui);
+        let t = ui_common::motion::animate_value(ui.ctx(), r.id, if *on { 1.0 } else { 0.0 }, 0.1);
+        let fade = if enabled { 1.0 } else { 0.4 };
+        let line = if *on { p.accent } else { p.text_secondary };
+        let knob = if *on { p.on_accent } else { p.text_secondary };
+        let fill = theme::mix(p.content, p.accent, t);
+        let painter = ui.painter();
+        let stroke = Stroke::new(1.0, line.gamma_multiply(fade));
+        painter.rect(at, SIZE.y / 2.0, fill.gamma_multiply(fade), stroke, StrokeKind::Inside);
+        let x = egui::lerp(at.left() + 10.0..=at.right() - 10.0, t);
+        let radius = if r.hovered() && enabled { 7.0 } else { 6.0 };
+        painter.circle_filled(pos2(x, at.center().y), radius, knob.gamma_multiply(fade));
+        if r.has_focus() {
+            painter.rect_stroke(at.expand(3.0), 13.0, Stroke::new(2.0, p.text), StrokeKind::Outside);
+        }
+    }
+}
+
+/// The page. Returns whether a setting changed.
 pub fn show(
     ui: &mut Ui,
     s: &mut Settings,
@@ -284,96 +373,73 @@ pub fn show(
     default_app: &mut ui_common::default_app::DefaultApp,
 ) -> bool {
     let before = s.clone();
-    egui::Grid::new("settings").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
-        ui.label("Default start page");
-        egui::ComboBox::from_id_salt("default_tab").selected_text(s.default_tab.clone()).show_ui(ui, |ui| {
-            for t in tabs {
-                ui.selectable_value(&mut s.default_tab, (*t).to_string(), *t);
-            }
-        });
-        ui.end_row();
-
-        ui.label("Real time update speed");
-        egui::ComboBox::from_id_salt("speed")
-            .selected_text(match s.interval_ms {
-                0 => "Paused",
-                500 => "High (0.5 s)",
-                1000 => "Normal (1 s)",
-                _ => "Low (2 s)",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut s.interval_ms, 500, "High (0.5 s)");
-                ui.selectable_value(&mut s.interval_ms, 1000, "Normal (1 s)");
-                ui.selectable_value(&mut s.interval_ms, 2000, "Low (2 s)");
-                ui.selectable_value(&mut s.interval_ms, 0, "Paused");
+    // The scroll bar has its own room at the right.
+    ui.set_max_width((ui.available_width() - 6.0).min(760.0));
+    group(ui, "General", |rows| {
+        rows.row("Default start page", "", |ui| {
+            egui::ComboBox::from_id_salt("default_tab").selected_text(s.default_tab.clone()).show_ui(ui, |ui| {
+                for t in tabs {
+                    ui.selectable_value(&mut s.default_tab, (*t).to_string(), *t);
+                }
             });
-        ui.end_row();
-
-        ui.label("App theme");
-        ui.horizontal(|ui| {
-            for (t, label) in Theme::ALL {
-                ui.selectable_value(&mut s.theme, t, label);
-            }
         });
-        ui.end_row();
+        rows.row("Real time update speed", "", |ui| {
+            const SPEEDS: [(u64, &str); 4] =
+                [(500, "High (0.5 s)"), (1000, "Normal (1 s)"), (2000, "Low (2 s)"), (0, "Paused")];
+            let now = SPEEDS.iter().find(|x| x.0 == s.interval_ms).map_or("Low (2 s)", |x| x.1);
+            egui::ComboBox::from_id_salt("speed").selected_text(now).show_ui(ui, |ui| {
+                for (ms, label) in SPEEDS {
+                    ui.selectable_value(&mut s.interval_ms, ms, label);
+                }
+            });
+        });
+        rows.row("App theme", "", |ui| {
+            let now = Theme::ALL.iter().find(|x| x.0 == s.theme).map_or("", |x| x.1);
+            egui::ComboBox::from_id_salt("theme").selected_text(now).show_ui(ui, |ui| {
+                for (t, label) in Theme::ALL {
+                    ui.selectable_value(&mut s.theme, t, label);
+                }
+            });
+        });
         if ui_common::mica::is_supported() {
-            ui.label("Transparency effects");
-            ui.checkbox(&mut s.transparency, "Show transparency effects in the app")
-                .on_hover_text("Takes effect after restart");
-            ui.end_row();
+            rows.switch(&mut s.transparency, "Transparency effects", "Takes effect after restart", true);
         }
-
-        ui.label("Window management");
-        ui.vertical(|ui| {
-            ui.checkbox(&mut s.always_on_top, "Always on top");
-            ui.checkbox(&mut s.minimize_on_use, "Minimize on use")
-                .on_hover_text("Minimize Task Manager after \"Switch to\" brings another app forward");
-            ui.add_enabled(cfg!(windows), egui::Checkbox::new(&mut s.hide_when_minimized, "Hide when minimized"))
-                .on_hover_text("The CPU icon in the notification area brings the window back");
-        });
-        ui.end_row();
-
-        ui.label("Processes page");
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut s.group_by_type, "Group by type");
-            ui.checkbox(&mut s.values_pct, "Resource values as percentages")
-                .on_hover_text("Memory, Disk and Network as a share of the machine's total");
-        });
-        ui.end_row();
-
-        ui.label("Timeline");
-        timeline(ui, s, status);
-        ui.end_row();
-
-        ui.label("Run as administrator");
-        if let Some(msg) = admin_mode(ui, s) {
-            status.set(msg);
-        }
-        ui.end_row();
-
-        ui.label("Default app");
-        if let Some(msg) = default_app.show(
-            ui,
-            &crate::DEFAULT_APP,
-            crate::taskmgr_handler,
-            taskmgr_sys::set_replaces_taskmgr_as_admin,
-        ) {
-            status.set(msg);
-        }
-        ui.end_row();
-
-        ui.label("Other options");
-        ui.vertical(|ui| {
-            ui.checkbox(&mut s.confirm_efficiency_mode, "Ask me before applying Efficiency mode");
-            ui.checkbox(&mut s.show_full_account_name, "Show full account name")
-                .on_hover_text("The Users page shows DOMAIN\\user instead of the short name");
-            ui.checkbox(&mut s.history_all_processes, "Show history for all processes").on_hover_text(
-                "App history lists classic desktop apps and background processes as well as packaged apps",
-            );
-        });
-        ui.end_row();
     });
-    ui.add_space(12.0);
+    group(ui, "Window", |rows| {
+        rows.switch(&mut s.always_on_top, "Always on top", "", true);
+        let hint = "Minimize Task Manager after \"Switch to\" brings another app forward";
+        rows.switch(&mut s.minimize_on_use, "Minimize on use", hint, true);
+        let hint = "The CPU icon in the notification area brings the window back";
+        rows.switch(&mut s.hide_when_minimized, "Hide when minimized", hint, cfg!(windows));
+    });
+    group(ui, "Pages", |rows| {
+        rows.switch(&mut s.group_by_type, "Group processes by type", "", true);
+        let hint = "Memory, Disk and Network as a share of the machine's total";
+        rows.switch(&mut s.values_pct, "Resource values as percentages", hint, true);
+        rows.switch(&mut s.confirm_efficiency_mode, "Ask me before applying Efficiency mode", "", true);
+        let hint = "The Users page shows DOMAIN\\user instead of the short name";
+        rows.switch(&mut s.show_full_account_name, "Show full account name", hint, true);
+        let hint = "App history lists classic desktop apps and background processes as well as packaged apps";
+        rows.switch(&mut s.history_all_processes, "Show history for all processes", hint, true);
+    });
+    group(ui, "Timeline", |rows| timeline(rows, s, status));
+    group(ui, "System", |rows| {
+        if let Some(msg) = admin_mode(rows, s) {
+            status.set(msg);
+        }
+        let set = taskmgr_sys::set_replaces_taskmgr_as_admin;
+        let msg = rows.any(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if !cfg!(windows) {
+                ui.label("Default app");
+            }
+            default_app.show(ui, &crate::DEFAULT_APP, crate::taskmgr_handler, set)
+        });
+        if let Some(msg) = msg.inner {
+            status.set(msg);
+        }
+    });
+    ui.add_space(6.0);
     if ui.button("Reset to defaults").clicked() {
         // Like the default app, this one changes Windows (a scheduled task): it stays as it is.
         // So do the timeline's settings: fewer days would delete history.
@@ -384,68 +450,60 @@ pub fn show(
             ..Settings::default()
         };
     }
+    ui.add_space(6.0);
     *s != before
 }
 
+/// The last group of the page: this app and its updates.
+pub fn about(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    group(ui, "About", |rows| {
+        rows.any(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add(ui);
+        });
+    });
+}
+
 /// Recording the timeline: on or off, how long to keep it, how much room it takes, and deleting it.
-fn timeline(ui: &mut Ui, s: &mut Settings, status: &Status) {
-    let hint = ui_common::Palette::of(ui).text_secondary;
-    ui.vertical(|ui| {
-        // One below the other: side by side they are wider than a narrow window, and the hints below
-        // would then be cut off too.
-        let label = |on| if on { "Record while Task Manager is open" } else { "Off" };
-        egui::ComboBox::from_id_salt("timeline").selected_text(label(s.timeline)).show_ui(ui, |ui| {
-            ui.selectable_value(&mut s.timeline, false, label(false));
-            ui.selectable_value(&mut s.timeline, true, label(true));
-        });
-        egui::ComboBox::from_id_salt("timeline_days").selected_text(format!("Keep {} days", s.timeline_days)).show_ui(
-            ui,
-            |ui| {
-                for d in TIMELINE_DAYS {
-                    ui.selectable_value(&mut s.timeline_days, d, format!("Keep {d} days"));
-                }
-            },
-        );
-        ui.label(
-            RichText::new(
-                "Saves which apps used the PC, minute by minute, on this PC only. With Hide when minimized on, it \
-                 goes on in the notification area.",
-            )
-            .color(hint),
-        );
-        if let crate::recorder::State::Failed(e) = crate::recorder::state() {
-            ui.colored_label(ui.visuals().error_fg_color, format!("Not recording: {e}"));
-        }
-        let Some(store) = crate::recorder::store() else { return };
-        // The folder's size, looked up every few seconds rather than every frame.
-        let id = egui::Id::new("timeline_size");
-        let now = ui.input(|i| i.time);
-        let size = match ui.data(|d| d.get_temp::<(f64, u64)>(id)) {
-            Some((at, n)) if now - at < 3.0 => n,
-            _ => {
-                let n = store.size();
-                ui.data_mut(|d| d.insert_temp(id, (now, n)));
-                n
-            }
-        };
-        if size == 0 {
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.label(format!("{} used", taskmgr_core::format_bytes(size as f64)));
-            if ui.button("Open folder").clicked()
-                && let Err(e) = taskmgr_sys::run_new_task(&format!("\"{}\"", store.dir().display()), false)
-            {
-                status.set(format!("Could not open the folder: {e}"));
-            }
-            if ui.button("Delete history").clicked() {
-                ui.data_mut(|d| d.remove::<(f64, u64)>(id));
-                status.open(crate::Dialog::Confirm {
-                    text: "Delete everything the timeline has recorded? This cannot be undone.".into(),
-                    action: crate::ConfirmAction::DeleteTimeline,
-                });
+fn timeline(rows: &mut Rows<'_>, s: &mut Settings, status: &Status) {
+    let hint = "Minute by minute while Task Manager is open, on this PC only. With Hide when minimized on, it goes \
+                on in the notification area.";
+    rows.switch(&mut s.timeline, "Record which apps use this PC", hint, true);
+    if let crate::recorder::State::Failed(e) = crate::recorder::state() {
+        rows.any(|ui| ui.colored_label(ui.visuals().error_fg_color, format!("Not recording: {e}")));
+    }
+    rows.row("Keep history for", "", |ui| {
+        let label = |d| format!("{d} days");
+        egui::ComboBox::from_id_salt("timeline_days").selected_text(label(s.timeline_days)).show_ui(ui, |ui| {
+            for d in TIMELINE_DAYS {
+                ui.selectable_value(&mut s.timeline_days, d, label(d));
             }
         });
+    });
+    let Some(store) = crate::recorder::store() else { return };
+    // The folder's size, looked up every few seconds rather than every frame. Not kept while a
+    // dialog is open: it may be the one that deletes the history.
+    let (id, now) = (egui::Id::new("timeline_size"), rows.ui.input(|i| i.time));
+    let kept = rows.ui.data_mut(|d| d.remove_temp::<(f64, u64)>(id)).filter(|(at, _)| now - at < 3.0);
+    let (at, size) = kept.unwrap_or_else(|| (now, store.size()));
+    if !crate::dialogs::is_open(rows.ui.ctx()) {
+        rows.ui.data_mut(|d| d.insert_temp(id, (at, size)));
+    }
+    if size == 0 {
+        return;
+    }
+    rows.row("Recorded history", &format!("{} used", taskmgr_core::format_bytes(size as f64)), |ui| {
+        if ui.button("Delete history").clicked() {
+            status.open(crate::Dialog::Confirm {
+                text: "Delete everything the timeline has recorded? This cannot be undone.".into(),
+                action: crate::ConfirmAction::DeleteTimeline,
+            });
+        }
+        if ui.button("Open folder").clicked()
+            && let Err(e) = taskmgr_sys::run_new_task(&format!("\"{}\"", store.dir().display()), false)
+        {
+            status.set(format!("Could not open the folder: {e}"));
+        }
     });
 }
 
@@ -455,7 +513,8 @@ type AdminChange = Arc<Mutex<(AdminMode, Option<std::io::Result<()>>)>>;
 
 /// The "Run as administrator" choice. Going to or from [`AdminMode::Task`] adds or removes the
 /// task first, and the setting only changes when that worked. Returns a status line, if any.
-fn admin_mode(ui: &mut Ui, s: &mut Settings) -> Option<String> {
+fn admin_mode(rows: &mut Rows<'_>, s: &mut Settings) -> Option<String> {
+    let ui = &mut *rows.ui;
     let id = egui::Id::new("admin_mode_change");
     let mut status = None;
     let running = ui.data(|d| d.get_temp::<AdminChange>(id));
@@ -475,49 +534,91 @@ fn admin_mode(ui: &mut Ui, s: &mut Settings) -> Option<String> {
         }
     }
     let busy = ui.data(|d| d.get_temp::<AdminChange>(id)).is_some();
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            let mut want = s.run_as_admin;
-            ui.add_enabled_ui(cfg!(windows) && !busy, |ui| {
-                egui::ComboBox::from_id_salt("run_as_admin").selected_text(want.label()).show_ui(ui, |ui| {
-                    for m in AdminMode::ALL {
-                        ui.selectable_value(&mut want, m, m.label()).on_hover_text(m.hint());
-                    }
-                });
-            });
-            if busy {
-                ui.spinner();
-                ui.label(
-                    RichText::new("Waiting for the administrator prompt…")
-                        .color(ui_common::Palette::of(ui).text_secondary),
-                );
-            }
-            if want != s.run_as_admin {
-                if (want == AdminMode::Task) == (s.run_as_admin == AdminMode::Task) {
-                    s.run_as_admin = want; // no task to add or remove
-                } else {
-                    let change: AdminChange = Arc::new(Mutex::new((want, None)));
-                    let c = change.clone();
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let r = taskmgr_sys::set_admin_task_as_admin(want == AdminMode::Task);
-                        if let Ok(mut c) = c.lock() {
-                            c.1 = Some(r);
-                        }
-                        ctx.request_repaint();
-                    });
-                    ui.data_mut(|d| d.insert_temp(id, change));
+    let hint = if busy { "Waiting for the administrator prompt…" } else { s.run_as_admin.hint() };
+    let mut want = s.run_as_admin;
+    rows.row("Run as administrator", hint, |ui| {
+        ui.add_enabled_ui(cfg!(windows) && !busy, |ui| {
+            egui::ComboBox::from_id_salt("run_as_admin").selected_text(want.label()).show_ui(ui, |ui| {
+                for m in AdminMode::ALL {
+                    ui.selectable_value(&mut want, m, m.label()).on_hover_text(m.hint());
                 }
-            }
+            });
         });
-        ui.label(RichText::new(s.run_as_admin.hint()).color(ui_common::Palette::of(ui).text_secondary));
+        if busy {
+            ui.spinner();
+        }
     });
+    if want != s.run_as_admin {
+        if (want == AdminMode::Task) == (s.run_as_admin == AdminMode::Task) {
+            s.run_as_admin = want; // no task to add or remove
+        } else {
+            let change: AdminChange = Arc::new(Mutex::new((want, None)));
+            let c = change.clone();
+            let ctx = rows.ui.ctx().clone();
+            std::thread::spawn(move || {
+                let r = taskmgr_sys::set_admin_task_as_admin(want == AdminMode::Task);
+                if let Ok(mut c) = c.lock() {
+                    c.1 = Some(r);
+                }
+                ctx.request_repaint();
+            });
+            rows.ui.data_mut(|d| d.insert_temp(id, change));
+        }
+    }
     status
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_by_mouse_and_keyboard() {
+        let ctx = egui::Context::default();
+        ui_common::setup(&ctx, Theme::Light);
+        let (mut on, mut fixed) = (false, false);
+        let mut row = Rect::NOTHING;
+        let mut frame = |events: Vec<egui::Event>, on: &mut bool| {
+            let screen = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0)));
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: screen, ..Default::default() }, |ui| {
+                group(ui, "Group", |rows| {
+                    let top = rows.ui.cursor().top();
+                    rows.switch(on, "On or off", "A hint", true);
+                    row = Rect::from_x_y_ranges(rows.ui.max_rect().x_range(), top..=rows.ui.cursor().top());
+                    rows.switch(&mut fixed, "Not on this system", "", false);
+                });
+            });
+            out.textures_delta.clear();
+            row
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(vec![], &mut on);
+        let row = frame(vec![], &mut on);
+        // Far from the switch itself, and on the row below, which is disabled.
+        for (at, expected) in [(row.left_top() + vec2(20.0, 10.0), true), (row.left_bottom() + vec2(20.0, 10.0), true)]
+        {
+            frame(vec![egui::Event::PointerMoved(at)], &mut on);
+            frame(vec![button(at, true)], &mut on);
+            frame(vec![button(at, false)], &mut on);
+            assert_eq!(on, expected);
+        }
+        frame(vec![key(egui::Key::Tab)], &mut on);
+        frame(vec![key(egui::Key::Space)], &mut on);
+        assert!(!on);
+        assert!(!fixed);
+    }
 
     #[test]
     fn round_trip() {
