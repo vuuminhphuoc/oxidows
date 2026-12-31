@@ -183,18 +183,14 @@ impl State {
         self.measured.clear();
     }
 
-    pub fn set_selected_enabled(&mut self, on: bool) {
-        let Some(i) = self.selected else { return };
-        let Some(items) = self.items.as_ref() else { return };
-        let Some(it) = items.get(i) else { return };
+    fn set_enabled(&mut self, i: usize, on: bool) {
+        let Some(it) = self.items.as_ref().and_then(|items| items.get(i)) else { return };
         match taskmgr_sys::set_startup_enabled(it, on) {
             Ok(()) => {
                 self.status.set(format!("{} {}", if on { "Enabled" } else { "Disabled" }, it.name));
                 self.reload();
             }
-            Err(e) if !it.per_user => {
-                self.status.set(format!("{}: needs administrator ({e})", it.name));
-            }
+            Err(e) if !it.per_user => self.status.set(format!("{}: needs administrator ({e})", it.name)),
             Err(e) => self.status.set(format!("Could not change {}: {e}", it.name)),
         }
     }
@@ -208,11 +204,15 @@ impl State {
         let can_enable = sel.is_some_and(|s| !s.enabled);
         let can_disable = sel.is_some_and(|s| s.enabled);
 
-        if ui_common::command_button(ui, ui_common::Icon::Close, "Disable", can_disable, "").clicked() {
-            self.set_selected_enabled(false);
-        }
-        if ui_common::command_button(ui, ui_common::Icon::CheckMark, "Enable", can_enable, "").clicked() {
-            self.set_selected_enabled(true);
+        for (icon, label, can, on) in [
+            (ui_common::Icon::Close, "Disable", can_disable, false),
+            (ui_common::Icon::CheckMark, "Enable", can_enable, true),
+        ] {
+            if ui_common::command_button(ui, icon, label, can, "").clicked()
+                && let Some(i) = self.selected
+            {
+                self.set_enabled(i, on);
+            }
         }
     }
 
@@ -260,7 +260,6 @@ impl State {
             })
             .collect();
         let mut toggle = None;
-        let mut reload = false;
         let mut clicked = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} startup apps", items.len())).weak());
@@ -373,23 +372,8 @@ impl State {
         if let Some(c) = clicked {
             self.sort.click(c, c.descending_first());
         }
-        if let Some((i, on)) = toggle
-            && let Some(it) = items.get(i)
-        {
-            match taskmgr_sys::set_startup_enabled(it, on) {
-                Ok(()) => {
-                    self.status.set(format!("{} {}", if on { "Enabled" } else { "Disabled" }, it.name));
-                    reload = true;
-                }
-                Err(e) if !it.per_user => {
-                    self.status.set(format!("{}: needs administrator ({e})", it.name));
-                }
-                Err(e) => self.status.set(format!("Could not change {}: {e}", it.name)),
-            }
-        }
-        if reload {
-            self.items = None;
-            self.measured.clear();
+        if let Some((i, on)) = toggle {
+            self.set_enabled(i, on);
         }
         if !self.columns.contains(&self.sort.key) {
             self.sort = SortBy::new(Col::Name, false);

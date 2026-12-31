@@ -215,6 +215,40 @@ pub fn end_task(status: &Status, rows: &[ProcessRow], pid: u32, name: &str) {
     });
 }
 
+/// "End task": asks first where Windows itself would go down with the process.
+pub fn request_end(status: &Status, rows: &[ProcessRow], pid: u32, name: &str) {
+    if !is_critical_process(name) {
+        return end_task(status, rows, pid, name);
+    }
+    status.open(Dialog::Confirm {
+        text: format!(
+            "Do you want to end the system process {name}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data."
+        ),
+        action: ConfirmAction::CriticalEndTask { pid, name: name.to_string() },
+    });
+}
+
+/// Turns Efficiency mode on or off; `confirm`: asks before turning it on.
+fn request_efficiency(status: &Status, pid: u32, name: &str, on: bool, confirm: bool) {
+    if on && confirm {
+        status.open(Dialog::Confirm {
+            text: format!(
+                "Turn on Efficiency mode for {name}?\n\nEfficiency mode will lower process priority and improve power efficiency. It might cause instability for some processes."
+            ),
+            action: ConfirmAction::EfficiencyMode { pid, name: name.to_string() },
+        });
+    } else {
+        set_efficiency(status, pid, name, on);
+    }
+}
+
+pub fn set_efficiency(status: &Status, pid: u32, name: &str, on: bool) {
+    status.set(match taskmgr_sys::set_efficiency_mode(pid, on) {
+        Ok(()) => format!("Efficiency mode {} for {name}", if on { "on" } else { "off" }),
+        Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
+    });
+}
+
 /// Ends a process and everything it started (children first), like "End process tree".
 pub fn end_tree(status: &Status, rows: &[ProcessRow], pid: u32, name: &str) {
     // The confirmation can stay open a while; the PID may be gone or reused by then.
@@ -309,17 +343,7 @@ fn process_menu(
         ui.close();
     }
     if ui.button("End task").clicked() {
-        if is_critical_process(&p.name) {
-            status.open(Dialog::Confirm {
-                text: format!(
-                    "Do you want to end the system process {}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data.",
-                    p.name
-                ),
-                action: ConfirmAction::CriticalEndTask { pid: p.pid, name: p.name.clone() },
-            });
-        } else {
-            end_task(status, rows, p.pid, &p.name);
-        }
+        request_end(status, rows, p.pid, &p.name);
         ui.close();
     }
     if p.name.eq_ignore_ascii_case("explorer.exe") && ui.button("Restart").clicked() {
@@ -338,27 +362,7 @@ fn process_menu(
     }
     let mut eco = taskmgr_sys::efficiency_mode(p.pid).unwrap_or(false);
     if ui.checkbox(&mut eco, "Efficiency mode").changed() {
-        if eco {
-            if confirm_efficiency {
-                status.open(Dialog::Confirm {
-                    text: format!(
-                        "Turn on Efficiency mode for {}?\n\nEfficiency mode will lower process priority and improve power efficiency. It might cause instability for some processes.",
-                        p.name
-                    ),
-                    action: ConfirmAction::EfficiencyMode { pid: p.pid, name: p.name.clone() },
-                });
-            } else {
-                status.set(match taskmgr_sys::set_efficiency_mode(p.pid, true) {
-                    Ok(()) => format!("Efficiency mode on for {}", p.name),
-                    Err(e) => format!("Could not change efficiency mode of {}: {e}", p.name),
-                });
-            }
-        } else {
-            status.set(match taskmgr_sys::set_efficiency_mode(p.pid, false) {
-                Ok(()) => format!("Efficiency mode off for {}", p.name),
-                Err(e) => format!("Could not change efficiency mode of {}: {e}", p.name),
-            });
-        }
+        request_efficiency(status, p.pid, &p.name, eco, confirm_efficiency);
         ui.close();
     }
     ui.separator();
@@ -833,26 +837,7 @@ impl State {
             && let Some((pid, name)) = &self.selected
         {
             let eco = !taskmgr_sys::efficiency_mode(*pid).unwrap_or(false);
-            if eco {
-                if self.confirm_efficiency {
-                    self.status.open(Dialog::Confirm {
-                        text: format!(
-                            "Turn on Efficiency mode for {name}?\n\nEfficiency mode will lower process priority and improve power efficiency. It might cause instability for some processes."
-                        ),
-                        action: ConfirmAction::EfficiencyMode { pid: *pid, name: name.clone() },
-                    });
-                } else {
-                    self.status.set(match taskmgr_sys::set_efficiency_mode(*pid, true) {
-                        Ok(()) => format!("Efficiency mode on for {name}"),
-                        Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
-                    });
-                }
-            } else {
-                self.status.set(match taskmgr_sys::set_efficiency_mode(*pid, false) {
-                    Ok(()) => format!("Efficiency mode off for {name}"),
-                    Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
-                });
-            }
+            request_efficiency(&self.status, *pid, name, eco, self.confirm_efficiency);
         }
         if ui_common::command_button(ui, ui_common::Icon::Close, "End task", can_action, "").clicked() {
             self.end_selected(&snap.processes);
@@ -865,16 +850,7 @@ impl State {
 
     pub fn end_selected(&mut self, rows: &[ProcessRow]) {
         if let Some((pid, name)) = self.selected.take() {
-            if is_critical_process(&name) {
-                self.status.open(Dialog::Confirm {
-                    text: format!(
-                        "Do you want to end the system process {name}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data."
-                    ),
-                    action: ConfirmAction::CriticalEndTask { pid, name },
-                });
-            } else {
-                end_task(&self.status, rows, pid, &name);
-            }
+            request_end(&self.status, rows, pid, &name);
         }
     }
 }

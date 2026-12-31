@@ -58,6 +58,7 @@ impl ConfirmAction {
         status.set(match self {
             ConfirmAction::EndTree { pid, name } => return processes::end_tree(status, rows, *pid, name),
             ConfirmAction::CriticalEndTask { pid, name } => return processes::end_task(status, rows, *pid, name),
+            ConfirmAction::EfficiencyMode { pid, name } => return processes::set_efficiency(status, *pid, name, true),
             ConfirmAction::SignOff { session, user } => match taskmgr_sys::logoff_session(*session) {
                 Ok(()) => format!("Signing out {user}"),
                 Err(e) => format!("Could not sign out {user}: {e}"),
@@ -65,10 +66,6 @@ impl ConfirmAction {
             ConfirmAction::Disconnect { session, user } => match taskmgr_sys::disconnect_session(*session) {
                 Ok(()) => format!("Disconnected {user}"),
                 Err(e) => format!("Could not disconnect {user}: {e}"),
-            },
-            ConfirmAction::EfficiencyMode { pid, name } => match taskmgr_sys::set_efficiency_mode(*pid, true) {
-                Ok(()) => format!("Efficiency mode on for {name}"),
-                Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
             },
             ConfirmAction::DeleteTimeline => match recorder::delete_history() {
                 Ok(()) => "Timeline history deleted".to_string(),

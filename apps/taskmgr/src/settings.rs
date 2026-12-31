@@ -152,15 +152,20 @@ impl Default for Settings {
 /// Where a start that hands over to the elevated task leaves its command line (the task can't
 /// pass one on): `/startup` from Settings > Apps > Startup, for example.
 pub fn handoff_path() -> Option<PathBuf> {
-    Some(path()?.with_file_name("taskmgr-launch.txt"))
+    Some(config_dir()?.join("taskmgr-launch.txt"))
 }
 
-fn path() -> Option<PathBuf> {
+/// The folder of everything the app saves, except the timeline.
+pub fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("oxidows").join("taskmgr.ini"))
+    Some(base.join("oxidows"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(config_dir()?.join("taskmgr.ini"))
 }
 
 impl Settings {

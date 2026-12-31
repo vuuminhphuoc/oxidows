@@ -7,7 +7,7 @@ use crate::Status;
 use crate::columns::{self, Fixed, TableColumn};
 use crate::dialogs;
 use crate::icons::Icons;
-use crate::processes::{NET_HINT, end_task, process_row_menu};
+use crate::processes::{NET_HINT, process_row_menu, request_end};
 use crate::table::{self, Width};
 use egui::{RichText, Stroke, Ui, pos2};
 use taskmgr_core::{ProcessRow, Snapshot, format_bits_per_sec, format_bytes, priority_label};
@@ -437,16 +437,7 @@ impl State {
 
     pub fn end_selected(&mut self, rows: &[ProcessRow]) {
         if let Some((pid, name)) = self.selected.take() {
-            if taskmgr_core::is_critical_process(&name) {
-                self.status.open(crate::Dialog::Confirm {
-                    text: format!(
-                        "Do you want to end the system process {name}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data."
-                    ),
-                    action: crate::ConfirmAction::CriticalEndTask { pid, name },
-                });
-            } else {
-                end_task(&self.status, rows, pid, &name);
-            }
+            request_end(&self.status, rows, pid, &name);
         }
     }
 

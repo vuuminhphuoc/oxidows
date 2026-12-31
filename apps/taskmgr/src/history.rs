@@ -32,8 +32,6 @@ pub enum Col {
     Download,
 }
 
-pub type Sort = Col;
-
 impl TableColumn for Col {
     const ALL: &[Self] = &[Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
     const DEFAULT: &[Self] = &[Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
@@ -71,11 +69,7 @@ struct Baseline {
 }
 
 fn baseline_path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("oxidows").join("app-history-baseline.tsv"))
+    Some(crate::settings::config_dir()?.join("app-history-baseline.tsv"))
 }
 
 impl Baseline {
@@ -337,7 +331,7 @@ impl State {
                     self.selected = pick;
                 }
                 if let Some(k) = clicked {
-                    self.sort.click(k, k != Sort::Name);
+                    self.sort.click(k, k != Col::Name);
                 }
             }
         }
@@ -374,12 +368,12 @@ impl State {
             .collect();
         v.sort_by(|a, b| {
             let o = match self.sort.key {
-                Sort::Name => cmp_text(&a.name, &b.name),
-                Sort::Cpu => a.cpu_cycles.cmp(&b.cpu_cycles),
-                Sort::Network => (a.bytes_sent + a.bytes_received).cmp(&(b.bytes_sent + b.bytes_received)),
-                Sort::Upload => a.bytes_sent.cmp(&b.bytes_sent),
-                Sort::Download => a.bytes_received.cmp(&b.bytes_received),
-                Sort::Metered => a.metered_bytes.cmp(&b.metered_bytes),
+                Col::Name => cmp_text(&a.name, &b.name),
+                Col::Cpu => a.cpu_cycles.cmp(&b.cpu_cycles),
+                Col::Network => (a.bytes_sent + a.bytes_received).cmp(&(b.bytes_sent + b.bytes_received)),
+                Col::Upload => a.bytes_sent.cmp(&b.bytes_sent),
+                Col::Download => a.bytes_received.cmp(&b.bytes_received),
+                Col::Metered => a.metered_bytes.cmp(&b.metered_bytes),
             };
             self.sort.apply(o).then_with(|| cmp_text(&a.name, &b.name))
         });

@@ -34,7 +34,7 @@ use ui_common::SortBy;
 /// The sort of every table, in tab order.
 type Sorts = (
     SortBy<taskmgr_core::SortKey>,
-    SortBy<history::Sort>,
+    SortBy<history::Col>,
     SortBy<startup::Col>,
     SortBy<users::Col>,
     SortBy<details::Col>,
@@ -963,8 +963,6 @@ impl eframe::App for App {
                         self.performance.kernel = s.cpu_kernel;
                         self.processes.confirm_efficiency = s.confirm_efficiency_mode;
                         self.details.confirm_efficiency = s.confirm_efficiency_mode;
-                        self.users.show_full_name = s.show_full_account_name;
-                        self.history.show_all_processes = s.history_all_processes;
                         self.save_settings();
                     }
                     // As in Windows 11's Task Manager, About closes the Settings page.
@@ -983,7 +981,7 @@ impl eframe::App for App {
         if self.sorts() != sorts {
             let s = &mut self.settings;
             s.sort_processes = self.processes.sort.to_text(taskmgr_core::SortKey::key);
-            s.sort_history = self.history.sort.to_text(history::Sort::key);
+            s.sort_history = self.history.sort.to_text(history::Col::key);
             s.sort_startup = self.startup.sort.to_text(startup::Col::key);
             s.sort_users = self.users.sort.to_text(users::Col::key);
             s.sort_details = self.details.sort.to_text(details::Col::key);
