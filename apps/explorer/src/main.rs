@@ -8,6 +8,7 @@ mod grid;
 mod menus;
 mod nearby;
 mod pane;
+mod quick;
 mod settings;
 mod split;
 mod undo;
@@ -23,6 +24,9 @@ use std::time::{Duration, Instant};
 
 use explorer_core::{Entry, History, Place, SortKey, child_path, classify, parent_path, unique_name, validate_name};
 use explorer_sys::{Drive, FileOp};
+
+/// Letters typed closer together than this belong to one name.
+const TYPE_AHEAD: Duration = Duration::from_millis(900);
 
 /// Results from worker threads. Listing messages carry the generation they were started for,
 /// so batches from a folder the user already left are dropped.
@@ -295,6 +299,8 @@ struct App {
     pub list_rect: Option<egui::Rect>,
     pub redo_stack: Vec<undo::Undoable>,
     preview: Option<(PathBuf, pane::PreviewState)>,
+    /// Quick look (Space) is open.
+    pub quick: bool,
 
     /// Selected names (names survive refreshes; indices don't).
     selected: HashSet<String>,
@@ -444,6 +450,7 @@ impl App {
             list_rect: None,
             redo_stack: Vec::new(),
             preview: None,
+            quick: false,
             selected: HashSet::new(),
             cursor: None,
             anchor: None,
@@ -522,6 +529,15 @@ impl App {
         app.load_drives();
         if let Some(p) = app.persist.settings.split.clone() {
             app.open_split(p);
+        }
+        // OXI_EXPLORER_QUICK=<file> opens quick look on it at start, for screenshots.
+        if let Some(file) = std::env::var_os("OXI_EXPLORER_QUICK")
+            && let Ok(p) = std::path::absolute(file)
+            && let (Some(dir), Some(name)) = (p.parent(), p.file_name())
+        {
+            app.navigate(dir.to_path_buf());
+            app.pending_select = Some(name.to_string_lossy().into_owned());
+            app.quick = true;
         }
         app
     }
@@ -2462,7 +2478,13 @@ impl App {
         let mut moved: Option<(usize, bool)> = None; // (new position, extend selection)
         let mut events = Vec::new();
         let popup_open = egui::Popup::is_any_open(ui.ctx());
+        // Space opens and closes quick look, unless it is part of a name being typed ("my d…").
+        let typing = !self.type_ahead.0.is_empty() && self.type_ahead.1.elapsed() < TYPE_AHEAD;
+        let mut space = false;
         ui.input_mut(|i| {
+            if !typing && !popup_open {
+                space = i.consume_key(Modifiers::NONE, Key::Space);
+            }
             let shift = i.modifiers.shift;
             // In the icon views the arrows follow the grid (Left/Right too); in Details they
             // move up and down the list.
@@ -2532,9 +2554,10 @@ impl App {
                     // On Windows Ctrl+V is read directly (see `ctrl_v_down`), so ignore egui's
                     // text paste there to avoid pasting twice.
                     egui::Event::Paste(_) if !cfg!(windows) => events.push("paste"),
+                    egui::Event::Text(t) if space && t == " " => {}
                     egui::Event::Text(t) if !i.modifiers.command => {
                         let (buf, at) = &mut self.type_ahead;
-                        if at.elapsed() > Duration::from_millis(900) {
+                        if at.elapsed() > TYPE_AHEAD {
                             buf.clear();
                         }
                         buf.push_str(t);
@@ -2545,8 +2568,19 @@ impl App {
                 }
             }
         });
+        if space {
+            self.toggle_quick();
+        }
+        if self.quick {
+            // Looking at a file: only keys that make sense there. Esc puts it away and keeps the
+            // selection.
+            if events.iter().any(|e| matches!(*e, "none" | "open")) {
+                self.set_quick(false);
+            }
+            events.retain(|e| matches!(*e, "open" | "copy" | "copypath"));
+        }
         if let Some((pos, extend)) = moved {
-            if extend {
+            if extend && !self.quick {
                 self.select_range(pos)
             } else {
                 self.select_only(pos)
@@ -2731,6 +2765,7 @@ impl eframe::App for App {
         self.list_rect = Some(list.response.rect);
         split::mark_main(self, ui);
         view::dialog(self, ui);
+        quick::show(self, &ctx);
         nearby::show(self, ui);
         if self.about_open {
             let mut open = true;

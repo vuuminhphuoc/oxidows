@@ -51,7 +51,7 @@ pub enum PreviewState {
 }
 
 /// Reads the preview of `path` off the UI thread.
-fn load(path: &Path, is_text: bool) -> PreviewData {
+fn load(path: &Path, is_text: bool, px: u32) -> PreviewData {
     if is_text {
         let mut buf = Vec::with_capacity(TEXT_BYTES);
         if let Ok(f) = std::fs::File::open(path)
@@ -61,7 +61,7 @@ fn load(path: &Path, is_text: bool) -> PreviewData {
             return PreviewData::Text(t);
         }
     }
-    match explorer_sys::thumbnail(path, PREVIEW_PX) {
+    match explorer_sys::thumbnail(path, px) {
         Some(img) => PreviewData::Image(img),
         None => PreviewData::Nothing,
     }
@@ -69,7 +69,7 @@ fn load(path: &Path, is_text: bool) -> PreviewData {
 
 impl App {
     /// The one selected file, when exactly one is selected.
-    fn single_selection(&self) -> Option<&Entry> {
+    pub fn single_selection(&self) -> Option<&Entry> {
         if self.selected.len() != 1 {
             return None;
         }
@@ -79,7 +79,7 @@ impl App {
 
     /// Starts loading the preview of the selection if it changed.
     pub fn update_preview(&mut self) {
-        if self.pane != Pane::Preview {
+        if self.pane != Pane::Preview && !self.quick {
             return;
         }
         let target =
@@ -111,9 +111,10 @@ impl App {
     /// Reads a thumbnail or text preview in the background.
     fn load_preview(&mut self, path: PathBuf, is_text: bool) {
         self.preview = Some((path.clone(), PreviewState::Loading));
+        let px = if self.quick { crate::quick::QUICK_PX } else { PREVIEW_PX };
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let _ = std::thread::Builder::new().name("preview".into()).spawn(move || {
-            let data = load(&path, is_text);
+            let data = load(&path, is_text, px);
             if tx.send(Msg::Preview(path, data)).is_ok() {
                 ctx.request_repaint();
             }
@@ -151,6 +152,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     app.update_preview();
     let panel_resp =
         egui::Panel::right("pane").resizable(true).default_size(app.pane_width).show(ui, |ui| match app.pane {
+            // Quick look has the preview; only one of them can show it.
+            Pane::Preview if app.quick => {}
             Pane::Preview => preview(app, ui),
             Pane::Details => details(app, ui),
             Pane::None => {}
@@ -161,7 +164,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn centered_note(ui: &mut Ui, text: &str) {
+pub fn centered_note(ui: &mut Ui, text: &str) {
     ui.centered_and_justified(|ui| ui.label(RichText::new(text).weak()));
 }
 
@@ -196,7 +199,7 @@ fn handler_preview(app: &mut App, ui: &mut Ui) {
     ui.allocate_rect(r, egui::Sense::hover());
 }
 
-fn preview(app: &mut App, ui: &mut Ui) {
+pub fn preview(app: &mut App, ui: &mut Ui) {
     if matches!(app.preview, Some((_, PreviewState::Handler(_)))) {
         return handler_preview(app, ui);
     }

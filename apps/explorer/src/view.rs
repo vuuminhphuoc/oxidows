@@ -1489,6 +1489,7 @@ pub enum Action {
     Copy(bool),
     Paste(PathBuf),
     CopyPath,
+    QuickLook,
     Rename,
     Delete(bool),
     Properties(PathBuf),
@@ -2192,6 +2193,7 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
         Some(Action::Copy(cut)) => app.copy_selection(cut),
         Some(Action::Paste(dest)) => app.paste_into(dest),
         Some(Action::CopyPath) => app.copy_as_path(ui.ctx()),
+        Some(Action::QuickLook) => app.toggle_quick(),
         Some(Action::Rename) => app.begin_rename(),
         Some(Action::Restore) => app.restore_selection(),
         Some(Action::OpenInNewTab(pos)) => {
