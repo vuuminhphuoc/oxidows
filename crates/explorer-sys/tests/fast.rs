@@ -268,6 +268,72 @@ fn a_file_that_is_gone_does_not_keep_the_others_from_being_copied() {
     assert_eq!(snapshot(&t.at("dst")), snapshot(&t.at("src")));
 }
 
+fn hold(p: &Path) -> fs::File {
+    fs::File::options().read(true).share_mode(0).open(p).unwrap()
+}
+
+/// As when a drive is unplugged half-way: nothing may be called copied or deleted that isn't.
+#[test]
+fn what_is_out_of_reach_is_not_called_done() {
+    let t = Temp::new("reach");
+    let tree = sample(&t);
+    let busy = t.put(r"src\tree\d1\busy.db", "busy");
+    let mut held = Some(hold(&busy));
+    let r = run_to_the_end(FileOp::Copy, std::slice::from_ref(&tree), Some(&t.at("dst")), &RULES, || {
+        held.take();
+        fs::rename(&tree, t.at("elsewhere")).unwrap();
+    });
+    assert!(!matches!(r, Ok(Ok(true))), "{r:?}");
+    assert!(!t.at(r"dst\tree\d1\busy.db").exists());
+    fs::rename(t.at("elsewhere"), &tree).unwrap();
+    held = Some(hold(&busy));
+    let r = run_to_the_end(FileOp::Delete, &[tree], None, &RULES, || {
+        held.take();
+        fs::rename(t.at("src"), t.at("elsewhere")).unwrap();
+    });
+    assert!(!matches!(r, Ok(Ok(true))), "{r:?}");
+    assert!(t.at(r"elsewhere\tree\d1\busy.db").exists());
+}
+
+/// Windows takes "page.htm" and the folder "page_files" for one thing.
+#[test]
+fn a_web_page_does_not_take_its_folder_along() {
+    let t = Temp::new("page");
+    let (page, folder) = (t.put(r"src\page.htm", "<p>"), t.at(r"src\page_files"));
+    let kept = t.put(r"src\page_files\kept.txt", "kept");
+    let mut held = Some(hold(&page));
+    let r = run_to_the_end(FileOp::Delete, std::slice::from_ref(&page), None, &RULES, || drop(held.take()));
+    assert!(r.unwrap().unwrap());
+    assert!(!page.exists() && kept.exists());
+    // Nor the other way round.
+    fs::write(&page, "<p>").unwrap();
+    let late = folder.join("late.txt");
+    held = Some(hold(&kept));
+    let r = run_to_the_end(FileOp::Delete, &[folder], None, &RULES, || {
+        held.take();
+        fs::write(&late, "late").unwrap();
+    });
+    assert!(r.unwrap().unwrap());
+    assert!(page.exists() && !kept.exists() && late.exists());
+}
+
+#[test]
+fn delete_takes_read_only_folders_and_marks_those_that_stay() {
+    let t = Temp::new("marked");
+    let tree = sample(&t);
+    let (gone, stays) = (t.at(r"src\tree\d1"), t.at(r"src\tree\stays"));
+    t.put(r"src\tree\stays\old.txt", "old");
+    for d in [&tree, &gone, &stays] {
+        attrib(&["+r"], d);
+    }
+    let busy = hold(&stays.join("old.txt"));
+    assert!(run_to_the_end(FileOp::Delete, std::slice::from_ref(&tree), None, &RULES, || ()).unwrap().is_err());
+    assert!(!gone.exists() && fs::metadata(&stays).unwrap().permissions().readonly());
+    drop(busy);
+    assert!(run_to_the_end(FileOp::Delete, std::slice::from_ref(&tree), None, &RULES, || ()).unwrap().unwrap());
+    assert!(!tree.exists());
+}
+
 #[test]
 fn links_are_left_to_windows() {
     let t = Temp::new("junction");

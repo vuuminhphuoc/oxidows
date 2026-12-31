@@ -612,7 +612,8 @@ pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> Option<
         // Read again: the question may have stood there for a while.
         match read(&job, &rules) {
             Ok(p) => p,
-            Err(_) => return Some(crate::windows::shell_delete_confirmed(sources, true)),
+            // Windows gets the folders whole, so it asks for itself: a lot may have changed.
+            Err(_) => return Some(crate::windows::shell_file_op(op, sources, None, true)),
         }
     } else {
         read(&job, &rules).ok()?
@@ -644,8 +645,11 @@ fn finish(op: FileOp, sources: &[PathBuf], plan: &Plan, left: Outcome, interacti
 /// list that would not go, one by one, and never a folder: it would take along, for good and
 /// without a word, whatever has been saved there since.
 fn finish_delete(plan: &Plan, undeleted: &[PathBuf], interactive: bool) -> io::Result<bool> {
-    let files = undeleted.iter().filter(|f| crate::stat(f).is_some_and(|e| !e.is_dir)).map(|f| plain(f)).collect();
-    let (files, odd) = for_shell(files);
+    let still = undeleted.iter().filter(|f| match crate::stat(f) {
+        Some(e) => !e.is_dir,
+        None => !fastops::is_gone(f, &plan.base),
+    });
+    let (files, odd) = for_shell(still.map(|f| plain(f)).collect());
     if !files.is_empty() {
         let done = crate::windows::shell_delete_confirmed(&files, interactive);
         fastops::remove_emptied(plan);
@@ -664,23 +668,44 @@ fn finish_delete(plan: &Plan, undeleted: &[PathBuf], interactive: bool) -> io::R
     folders.retain(|f| crate::stat(f).is_some());
     let (folders, odd) = for_shell(folders.iter().map(|f| plain(f)).collect());
     // Asks once more, so nothing that turns up in one now is lost either.
-    Ok(crate::windows::shell_file_op(FileOp::Delete, &folders, None, interactive)? && none_left(&odd)?)
+    Ok(crate::windows::shell_delete_folders(&folders, interactive)? && none_left(&odd)?)
 }
 
-/// One item that fails does not keep the others from being offered.
+/// One item that fails does not keep the others from being offered; a cancel does.
 fn finish_copy(left: Outcome, interactive: bool) -> io::Result<bool> {
-    let mut results = Vec::new();
-    for (from, into) in &left.dirs_left {
-        results.push(crate::windows::shell_file_op(FileOp::Copy, &[plain(from)], Some(&plain(into)), interactive));
+    let takes = |(f, t): &(PathBuf, PathBuf)| shell_takes(f) && shell_takes(t);
+    let pairs = |of: &[(PathBuf, PathBuf)]| of.iter().map(|(f, t)| (plain(f), plain(t))).collect::<Vec<_>>();
+    let (dirs, mut odd): (Vec<_>, Vec<_>) = pairs(&left.dirs_left).into_iter().partition(takes);
+    // A temporary file may be gone since the selection was read. That is no reason to stop, but
+    // files that are out of reach with their folder were not copied, and Windows has to say so.
+    let files = pairs(&left.files_left).into_iter();
+    let files = files.filter(|(f, _)| !f.parent().is_some_and(|folder| fastops::is_gone(&exact(f), &exact(folder))));
+    let (files, odd_files): (Vec<_>, Vec<_>) = files.partition(takes);
+    odd.extend(odd_files);
+    // One question for all that goes to the same folder.
+    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for (from, into) in dirs {
+        match groups.iter_mut().find(|(g, _)| *g == into) {
+            Some((_, all)) => all.push(from),
+            None => groups.push((into, vec![from])),
+        }
     }
-    // A temporary file may be gone since the selection was read.
-    let files = left.files_left.iter().filter(|(f, _)| crate::stat(f).is_some());
-    let (files, odd): (Vec<_>, Vec<_>) =
-        files.map(|(f, t)| (plain(f), plain(t))).partition(|(f, t)| shell_takes(f) && shell_takes(t));
+    let mut failed = None;
+    for (into, from) in groups {
+        match crate::windows::shell_file_op(FileOp::Copy, &from, Some(&into), interactive) {
+            Ok(false) => return Ok(false),
+            r => failed = failed.or(r.err()),
+        }
+    }
     let (from, to): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().unzip();
-    results.push(crate::windows::shell_copy_each(&from, &to, interactive));
-    results.push(none_left(&odd.into_iter().map(|(f, _)| f).collect::<Vec<_>>()));
-    results.into_iter().try_fold(true, |all, r| Ok(all && r?))
+    match crate::windows::shell_copy_each(&from, &to, interactive) {
+        Ok(false) => return Ok(false),
+        r => failed = failed.or(r.err()),
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => none_left(&odd.into_iter().map(|(f, _)| f).collect::<Vec<_>>()),
+    }
 }
 
 /// Whether Windows' engine, which takes ordinary paths only, would find exactly this item.

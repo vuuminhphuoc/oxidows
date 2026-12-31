@@ -42,12 +42,12 @@ use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMA
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::Shell::{
     AssocQueryStringW, DragQueryFileW, ExtractIconExW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
-    FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT, FOF_WANTNUKEWARNING,
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
-    FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW,
-    SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_ADDOVERLAYS, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX,
-    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath, SHLoadIndirectString, ShellExecuteExW,
-    ShellExecuteW,
+    FOF_NO_CONNECTED_ELEMENTS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
+    FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+    SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_ADDOVERLAYS,
+    SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath,
+    SHLoadIndirectString, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyIcon, GetIconInfo, HICON, HWND_MESSAGE, ICONINFO, SW_HIDE, SW_SHOWNORMAL,
@@ -396,14 +396,20 @@ pub(crate) fn shell_file_op(
     shell_op(func, flags, sources, dest.map(|d| [d.to_path_buf()]).as_ref().map(|d| &d[..]), interactive)
 }
 
-/// A permanent delete the user has already said yes to. Errors still show.
+/// A permanent delete of files the user has already said yes to. Errors still show. Without the
+/// second flag Windows would take the folder "page_files" along with "page.htm".
 pub(crate) fn shell_delete_confirmed(sources: &[PathBuf], interactive: bool) -> io::Result<bool> {
-    shell_op(FO_DELETE, FOF_NOCONFIRMATION, sources, None, interactive)
+    shell_op(FO_DELETE, FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS, sources, None, interactive)
+}
+
+/// A permanent delete of just these folders, after Windows' own question.
+pub(crate) fn shell_delete_folders(sources: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    shell_op(FO_DELETE, FOF_NO_CONNECTED_ELEMENTS, sources, None, interactive)
 }
 
 /// Copies each file to the full path at the same place in `to`.
 pub(crate) fn shell_copy_each(from: &[PathBuf], to: &[PathBuf], interactive: bool) -> io::Result<bool> {
-    shell_op(FO_COPY, FOF_ALLOWUNDO | FOF_MULTIDESTFILES, from, Some(to), interactive)
+    shell_op(FO_COPY, FOF_ALLOWUNDO | FOF_MULTIDESTFILES | FOF_NO_CONNECTED_ELEMENTS, from, Some(to), interactive)
 }
 
 fn shell_op(

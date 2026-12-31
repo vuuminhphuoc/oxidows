@@ -350,7 +350,7 @@ pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> Outcome {
         let f = &plan.files[i];
         // `remove_file` refuses folders, and removes read-only files as Windows' engine does.
         let path = plan.base.join(plan.rel(f));
-        if std::fs::remove_file(&path).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
+        if std::fs::remove_file(&path).is_err() && !is_gone(&path, &plan.base) {
             undeleted.lock().unwrap().push(path);
         }
         gate.add_bytes(f.size);
@@ -365,7 +365,7 @@ pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> Outcome {
         if !gate.wait() {
             break;
         }
-        let _ = std::fs::remove_dir(plan.base.join(rel));
+        remove_empty_dir(&plan.base.join(rel));
         items.fetch_add(1, Ordering::Relaxed);
     }
     let mut undeleted = undeleted.into_inner().unwrap();
@@ -373,11 +373,38 @@ pub fn delete(plan: &Plan, threads: usize, monitor: Monitor<'_>) -> Outcome {
     Outcome { cancelled: gate.is_cancelled(), undeleted, ..Default::default() }
 }
 
+/// Whether `path` is really not there any more. With `root`, a folder above it, out of reach too
+/// (a drive that was unplugged, a folder that got another name), nobody can tell.
+pub fn is_gone(path: &Path, root: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && std::fs::symlink_metadata(root).is_ok()
+}
+
 /// Removes the folders of `plan` that are empty by now. Never anything in them.
 pub fn remove_emptied(plan: &Plan) {
     for rel in plan.dirs.iter().rev() {
-        let _ = std::fs::remove_dir(plan.base.join(rel));
+        remove_empty_dir(&plan.base.join(rel));
     }
+}
+
+/// Removes `dir` if there is nothing in it. Windows refuses a read-only one (any folder with its
+/// own icon) until that mark is off; if it stays, it gets the mark back.
+fn remove_empty_dir(dir: &Path) {
+    let r = std::fs::remove_dir(dir);
+    #[cfg(windows)]
+    if r.is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+        && let Ok(marked) = std::fs::symlink_metadata(dir).map(|m| m.permissions())
+        && marked.readonly()
+    {
+        let mut free = marked.clone();
+        #[allow(clippy::permissions_set_readonly_false)] // Only Windows gets here.
+        free.set_readonly(false);
+        if std::fs::set_permissions(dir, free).is_ok() && std::fs::remove_dir(dir).is_err() {
+            let _ = std::fs::set_permissions(dir, marked);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = r;
 }
 
 /// The topmost folders of `plan` that are still there without a single file (or link) in them:
