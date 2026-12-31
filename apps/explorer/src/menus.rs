@@ -19,6 +19,10 @@ pub struct ItemInfo {
     pub pinned: bool,
     pub favorite: bool,
     pub shell: bool,
+    /// What "Where is this from?" already knows, and whether that is a warning.
+    pub origin: Option<(String, bool)>,
+    /// Whether the question can be asked at all.
+    pub origin_known: bool,
 }
 
 impl ItemInfo {
@@ -26,7 +30,15 @@ impl ItemInfo {
         let path = app.child(&e.name);
         let pinned = e.is_dir && app.is_pinned(&path);
         let favorite = !e.is_dir && app.is_favorite(&path);
-        Self { pos, is_dir: e.is_dir, ext: e.extension(), pinned, favorite, shell, path }
+        let ext = e.extension();
+        let origin_known = shell && crate::origin::worth_asking(e, &path);
+        let origin = if origin_known {
+            let program = explorer_core::origin::can_be_signed(&ext);
+            app.origins.get(&path, (e.size, e.modified), program, &app.ctx).line(program)
+        } else {
+            None
+        };
+        Self { pos, is_dir: e.is_dir, ext, pinned, favorite, shell, origin, origin_known, path }
     }
 }
 
@@ -134,6 +146,20 @@ pub fn item(ui: &mut Ui, info: &ItemInfo, action: &mut Option<Action>) {
         ui.close();
     }
 
+    // Windows only: the site it was downloaded from and who signed it. The row is there from the
+    // start and only its words change, so nothing moves under the pointer.
+    if info.shell && info.origin_known {
+        let (text, bad) = match &info.origin {
+            Some((text, bad)) => (shorten(text), *bad),
+            None => ("Where is this from?".to_owned(), false),
+        };
+        let icon = if bad { Icon::Warning } else { Icon::Downloads };
+        if ui_common::menu_item(ui, icon, &text, None).clicked() {
+            *action = Some(Action::Origin(info.path.clone()));
+            ui.close();
+        }
+    }
+
     // (7) Properties
     if ui_common::menu_item(ui, Icon::Properties, "Properties", Some("Alt+Enter")).clicked() {
         *action = Some(Action::Properties(info.path.clone()));
@@ -157,6 +183,16 @@ pub fn item(ui: &mut Ui, info: &ItemInfo, action: &mut Option<Action>) {
             ui.close();
         }
     }
+}
+
+/// As much of a sentence as fits a menu.
+fn shorten(text: &str) -> String {
+    const MOST: usize = 56;
+    if text.chars().count() <= MOST {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(MOST - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// Context menu for items in the Recycle Bin.

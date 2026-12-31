@@ -8,6 +8,7 @@ mod grid;
 mod in_use;
 mod menus;
 mod nearby;
+mod origin;
 mod pane;
 mod quick;
 mod settings;
@@ -179,6 +180,7 @@ enum Dialog {
     ConfirmPurge(Vec<Entry>),
     AddGalleryFolder(String),
     InUse(in_use::InUseDialog),
+    Origin(origin::OriginDialog),
 }
 
 /// A name being edited in place in the file list (F2, New folder, New ▸ type), as Explorer
@@ -346,6 +348,8 @@ struct App {
     pub prop_cols: Vec<explorer_core::Prop>,
     /// Per file: `Prop::ALL` values, `None` while loading.
     pub props: HashMap<PathBuf, Option<Vec<String>>>,
+    /// Where files came from, as far as somebody asked.
+    pub origins: origin::Origins,
     pub props_wanted: Vec<PathBuf>,
     props_tx: Option<Sender<PathBuf>>,
     /// Size the cached thumbnails were made at.
@@ -488,6 +492,7 @@ impl App {
             thumb_tx: None,
             prop_cols: Vec::new(),
             props: HashMap::new(),
+            origins: origin::Origins::default(),
             props_wanted: Vec::new(),
             props_tx: None,
             thumb_px: 96,
@@ -533,6 +538,10 @@ impl App {
         // OXI_EXPLORER_IN_USE=<file> asks about it at start, for screenshots.
         if let Some(path) = std::env::var_os("OXI_EXPLORER_IN_USE") {
             app.dialog = Some(Dialog::InUse(in_use::InUseDialog::new(vec![path.into()], &app.ctx)));
+        }
+        // OXI_EXPLORER_ORIGIN=<file> asks where it is from at start, for screenshots.
+        if let Some(path) = std::env::var_os("OXI_EXPLORER_ORIGIN") {
+            app.dialog = Some(Dialog::Origin(origin::OriginDialog::new(path.into(), &app.ctx)));
         }
         let s = app.persist.settings.clone();
         app.apply_settings(&s);

@@ -20,6 +20,9 @@ A fast Windows File Explorer written in Rust, with every feature of the Windows 
   Recycle Bin or permanent delete with the native progress and conflict dialogs, Undo / Redo,
   drag and drop in, between and out of the window, Properties, Open in Terminal.
 - **What is using this?** on an item's menu lists the apps that have it, or a file in it, open
+- **Where is this from?** on a file's menu: the site it was downloaded from and who signed it, with a
+  warning for a program that passes for a document (`invoice.pdf.exe`, or a program named `photo.jpg`).
+  Read from the file on this PC; nothing is sent anywhere.
 - **Search**: filter as you type, Enter searches subfolders through the Windows Search index
   (file contents, `kind:`, `date:`), with its own walk where the index is missing.
 - **Places**: Recycle Bin (restore, empty), Home with recent files, Libraries, Gallery, OneDrive
