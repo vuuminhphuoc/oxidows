@@ -1,13 +1,14 @@
 //! Startup apps tab: Run keys and Startup folders; enable / disable like the built-in tool.
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use std::collections::{HashMap, HashSet};
 
 use taskmgr_core::{Snapshot, StartupItem, format_bytes, startup_impact};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
 use crate::Status;
+use crate::columns::{self, Fixed, TableColumn};
+use crate::table::{self, Width};
 
 /// The columns, in order; any of them sorts the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,8 +26,8 @@ pub enum Col {
     Location,
 }
 
-impl Col {
-    pub const ALL: [Col; 11] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::Name,
         Col::Publisher,
         Col::Status,
@@ -39,11 +40,11 @@ impl Col {
         Col::Command,
         Col::Location,
     ];
+    const DEFAULT: &[Self] =
+        &[Col::Name, Col::Publisher, Col::Status, Col::Impact, Col::Cpu, Col::Disk, Col::Command, Col::Location];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::Name);
 
-    pub const DEFAULT: [Col; 8] =
-        [Col::Name, Col::Publisher, Col::Status, Col::Impact, Col::Cpu, Col::Disk, Col::Command, Col::Location];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::Name => "name",
             Col::Publisher => "publisher",
@@ -59,11 +60,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::Name => "Name",
             Col::Publisher => "Publisher",
@@ -78,20 +75,22 @@ impl Col {
             Col::Location => "Registered in",
         }
     }
+}
 
-    fn column(self) -> Column {
+impl Col {
+    fn width(self) -> Width {
         match self {
-            Col::Name => Column::initial(200.0).clip(true),
-            Col::Publisher => Column::initial(160.0).clip(true),
-            Col::Status => Column::exact(80.0),
-            Col::StartupType => Column::exact(90.0),
-            Col::Impact => Column::exact(100.0),
-            Col::RunningNow => Column::exact(90.0),
-            Col::DisabledTime => Column::initial(130.0).clip(true),
-            Col::Cpu => Column::exact(100.0),
-            Col::Disk => Column::exact(100.0),
-            Col::Command => Column::initial(300.0).clip(true),
-            Col::Location => Column::remainder().clip(true),
+            Col::Name => Width::Clip(200.0),
+            Col::Publisher => Width::Clip(160.0),
+            Col::Status => Width::Exact(80.0),
+            Col::StartupType => Width::Exact(90.0),
+            Col::Impact => Width::Exact(100.0),
+            Col::RunningNow => Width::Exact(90.0),
+            Col::DisabledTime => Width::Clip(130.0),
+            Col::Cpu => Width::Exact(100.0),
+            Col::Disk => Width::Exact(100.0),
+            Col::Command => Width::Clip(300.0),
+            Col::Location => Width::Fill(160.0),
         }
     }
 
@@ -99,21 +98,6 @@ impl Col {
     fn descending_first(self) -> bool {
         matches!(self, Col::Impact | Col::Cpu | Col::Disk | Col::DisabledTime)
     }
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::Name) {
-        cols.insert(0, Col::Name);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
 }
 
 /// "Startup impact" as shown: disabled apps have none, unmeasured ones say so.
@@ -199,18 +183,14 @@ impl State {
         self.measured.clear();
     }
 
-    pub fn set_selected_enabled(&mut self, on: bool) {
-        let Some(i) = self.selected else { return };
-        let Some(items) = self.items.as_ref() else { return };
-        let Some(it) = items.get(i) else { return };
+    fn set_enabled(&mut self, i: usize, on: bool) {
+        let Some(it) = self.items.as_ref().and_then(|items| items.get(i)) else { return };
         match taskmgr_sys::set_startup_enabled(it, on) {
             Ok(()) => {
                 self.status.set(format!("{} {}", if on { "Enabled" } else { "Disabled" }, it.name));
                 self.reload();
             }
-            Err(e) if !it.per_user => {
-                self.status.set(format!("{}: needs administrator ({e})", it.name));
-            }
+            Err(e) if !it.per_user => self.status.set(format!("{}: needs administrator ({e})", it.name)),
             Err(e) => self.status.set(format!("Could not change {}: {e}", it.name)),
         }
     }
@@ -224,11 +204,15 @@ impl State {
         let can_enable = sel.is_some_and(|s| !s.enabled);
         let can_disable = sel.is_some_and(|s| s.enabled);
 
-        if ui_common::command_button(ui, ui_common::Icon::Close, "Disable", can_disable, "").clicked() {
-            self.set_selected_enabled(false);
-        }
-        if ui_common::command_button(ui, ui_common::Icon::CheckMark, "Enable", can_enable, "").clicked() {
-            self.set_selected_enabled(true);
+        for (icon, label, can, on) in [
+            (ui_common::Icon::Close, "Disable", can_disable, false),
+            (ui_common::Icon::CheckMark, "Enable", can_enable, true),
+        ] {
+            if ui_common::command_button(ui, icon, label, can, "").clicked()
+                && let Some(i) = self.selected
+            {
+                self.set_enabled(i, on);
+            }
         }
     }
 
@@ -276,7 +260,6 @@ impl State {
             })
             .collect();
         let mut toggle = None;
-        let mut reload = false;
         let mut clicked = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} startup apps", items.len())).weak());
@@ -297,38 +280,21 @@ impl State {
             scroll_to = Some(new_k);
         }
         let cols = self.columns.clone();
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (idx, &c) in cols.iter().enumerate() {
-            table = table.column(if idx + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
-        if let Some(pos) = scroll_to {
-            table = table.scroll_to_row(pos, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
+        table::show(ui, "startup", &widths, scroll_to, |t| {
+            t.header(SORT_HEADER_HEIGHT, |mut h| {
                 for &c in &cols {
                     h.col(|ui| {
                         let resp = sort_header(ui, c.title(), self.sort.arrow(c));
                         if resp.clicked() {
                             clicked = Some(c);
                         }
-                        resp.context_menu(|ui| {
-                            ui_common::column_chooser_menu(
-                                ui,
-                                &Col::ALL,
-                                &mut self.columns,
-                                Some(("Name", Col::Name)),
-                                |c| c.title(),
-                            );
-                        });
+                        resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                     });
                 }
             })
             .body(|body| {
-                body.rows(20.0, view.len(), |mut row| {
+                body.rows(table::ROW_DENSE, view.len(), |mut row| {
                     let i = view[row.index()];
                     let it = &items[i];
                     row.set_selected(self.selected == Some(i));
@@ -377,7 +343,10 @@ impl State {
                     if resp.clicked() {
                         self.selected = Some(i);
                     }
-                    resp.context_menu(|ui| {
+                    table::row_menu(&resp, i, |ui, &i| {
+                        let Some(it) = items.get(i) else {
+                            return ui.close();
+                        };
                         let label = if it.enabled { "Disable" } else { "Enable" };
                         if ui.button(label).clicked() {
                             toggle = Some((i, !it.enabled));
@@ -399,42 +368,16 @@ impl State {
                     });
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, c.descending_first());
         }
-        if let Some((i, on)) = toggle
-            && let Some(it) = items.get(i)
-        {
-            match taskmgr_sys::set_startup_enabled(it, on) {
-                Ok(()) => {
-                    self.status.set(format!("{} {}", if on { "Enabled" } else { "Disabled" }, it.name));
-                    reload = true;
-                }
-                Err(e) if !it.per_user => {
-                    self.status.set(format!("{}: needs administrator ({e})", it.name));
-                }
-                Err(e) => self.status.set(format!("Could not change {}: {e}", it.name)),
-            }
-        }
-        if reload {
-            self.items = None;
-            self.measured.clear();
+        if let Some((i, on)) = toggle {
+            self.set_enabled(i, on);
         }
         if !self.columns.contains(&self.sort.key) {
             self.sort = SortBy::new(Col::Name, false);
         }
         self.columns != before
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::Name, Col::Status, Col::RunningNow, Col::DisabledTime];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

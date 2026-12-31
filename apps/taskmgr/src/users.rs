@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{
     ColumnTotals, ProcessRow, Snapshot, UserUsage, display_name, format_bits_per_sec, format_bytes, users_view,
 };
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, cmp_text, sort_header_total};
 
+use crate::columns::{self, Fixed, TableColumn};
 use crate::icons::Icons;
+use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
 
 /// The columns, in order; any of them sorts the users, and the processes under an expanded user
@@ -30,8 +31,8 @@ pub enum Col {
     Gpu,
 }
 
-impl Col {
-    pub const ALL: [Col; 11] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::User,
         Col::Id,
         Col::Session,
@@ -44,11 +45,11 @@ impl Col {
         Col::Network,
         Col::Gpu,
     ];
+    const DEFAULT: &[Self] =
+        &[Col::User, Col::Id, Col::Status, Col::Processes, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::User);
 
-    pub const DEFAULT: [Col; 9] =
-        [Col::User, Col::Id, Col::Status, Col::Processes, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::User => "user",
             Col::Id => "id",
@@ -64,11 +65,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::User => "User",
             Col::Id => "ID",
@@ -83,20 +80,22 @@ impl Col {
             Col::Gpu => "GPU",
         }
     }
+}
 
-    fn column(self) -> Column {
+impl Col {
+    fn width(self) -> Width {
         match self {
-            Col::User => Column::initial(240.0).clip(true),
-            Col::Id => Column::exact(60.0),
-            Col::Session => Column::initial(90.0).clip(true),
-            Col::ClientName => Column::initial(110.0).clip(true),
-            Col::Status => Column::exact(100.0),
-            Col::Processes => Column::exact(80.0),
-            Col::Cpu => Column::exact(70.0),
-            Col::Memory => Column::exact(130.0),
-            Col::Disk => Column::exact(90.0),
-            Col::Network => Column::exact(90.0),
-            Col::Gpu => Column::exact(70.0),
+            Col::User => Width::Clip(240.0),
+            Col::Id => Width::Exact(60.0),
+            Col::Session => Width::Clip(90.0),
+            Col::ClientName => Width::Clip(110.0),
+            Col::Status => Width::Exact(100.0),
+            Col::Processes => Width::Exact(80.0),
+            Col::Cpu => Width::Exact(70.0),
+            Col::Memory => Width::Exact(130.0),
+            Col::Disk => Width::Exact(90.0),
+            Col::Network => Width::Exact(90.0),
+            Col::Gpu => Width::Exact(70.0),
         }
     }
 
@@ -133,21 +132,6 @@ impl Col {
             Col::Session | Col::ClientName | Col::Status | Col::Processes => return None,
         })
     }
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::User) {
-        cols.insert(0, Col::User);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
 }
 
 /// A user with the disk and network totals of their processes.
@@ -319,18 +303,9 @@ impl State {
             scroll_to = Some(line_idx);
         }
         let cols = self.columns.clone();
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (idx, &c) in cols.iter().enumerate() {
-            table = table.column(if idx + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
-        if let Some(idx) = scroll_to {
-            table = table.scroll_to_row(idx, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
+        table::show(ui, "users", &widths, scroll_to, |t| {
+            t.header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
                 for &c in &cols {
                     let total = match c {
                         Col::Cpu => Some(totals.cpu),
@@ -346,20 +321,12 @@ impl State {
                         if resp.clicked() {
                             clicked = Some(c);
                         }
-                        resp.context_menu(|ui| {
-                            ui_common::column_chooser_menu(
-                                ui,
-                                &Col::ALL,
-                                &mut self.columns,
-                                Some(("User", Col::User)),
-                                |c| c.title(),
-                            );
-                        });
+                        resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                     });
                 }
             })
             .body(|body| {
-                body.rows(22.0, lines.len(), |mut row| match lines[row.index()] {
+                body.rows(table::ROW, lines.len(), |mut row| match lines[row.index()] {
                     Line::User(i) => {
                         let UserLine { u, disk, net, gpu, display_user } = &users[i];
                         let (disk, net, gpu) = (*disk, *net, *gpu);
@@ -444,6 +411,7 @@ impl State {
                     }
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, c.descending_first());
         }
@@ -456,17 +424,5 @@ impl State {
             self.sort = SortBy::new(Col::User, false);
         }
         self.columns != before
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::User, Col::Id, Col::Gpu];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

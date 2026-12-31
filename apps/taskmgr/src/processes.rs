@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{
     ColumnTotals, ProcGroup, ProcessRow, Snapshot, SortKey, display_name, format_bits_per_sec, format_bytes, group_of,
     is_critical_process, sorted_view, type_label,
@@ -12,7 +11,10 @@ use taskmgr_core::{
 use taskmgr_sys::PriorityClass;
 use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, sort_header_total};
 
+use crate::columns::{self, Fixed, TableColumn};
+use crate::dialogs;
 use crate::icons::Icons;
+use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,8 +35,8 @@ pub enum PCol {
     PowerTrend,
 }
 
-impl PCol {
-    pub const ALL: [PCol; 14] = [
+impl TableColumn for PCol {
+    const ALL: &[Self] = &[
         PCol::Type,
         PCol::Status,
         PCol::Publisher,
@@ -50,11 +52,12 @@ impl PCol {
         PCol::Power,
         PCol::PowerTrend,
     ];
+    const DEFAULT: &[Self] =
+        &[PCol::Status, PCol::Cpu, PCol::Memory, PCol::Disk, PCol::Network, PCol::Gpu, PCol::Power, PCol::PowerTrend];
+    const FIXED: Fixed<Self> = Fixed::Lead { key: "name", title: "Name" };
+    const KEEP_ORDER: bool = false;
 
-    pub const DEFAULT: [PCol; 8] =
-        [PCol::Status, PCol::Cpu, PCol::Memory, PCol::Disk, PCol::Network, PCol::Gpu, PCol::Power, PCol::PowerTrend];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             PCol::Type => "type",
             PCol::Status => "status",
@@ -73,16 +76,7 @@ impl PCol {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<PCol> {
-        match k {
-            "process_name" => Some(PCol::ProcessName),
-            "command_line" => Some(PCol::CommandLine),
-            "gpu_engine" => Some(PCol::GpuEngine),
-            _ => PCol::ALL.into_iter().find(|c| c.key() == k),
-        }
-    }
-
-    pub fn header(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             PCol::Type => "Type",
             PCol::Status => "Status",
@@ -101,6 +95,18 @@ impl PCol {
         }
     }
 
+    fn from_key(k: &str) -> Option<Self> {
+        match k {
+            // As written by earlier versions.
+            "process_name" => Some(PCol::ProcessName),
+            "command_line" => Some(PCol::CommandLine),
+            "gpu_engine" => Some(PCol::GpuEngine),
+            _ => PCol::ALL.iter().copied().find(|c| c.key() == k),
+        }
+    }
+}
+
+impl PCol {
     pub fn sort_key(self) -> SortKey {
         match self {
             PCol::Type => SortKey::Type,
@@ -120,34 +126,21 @@ impl PCol {
         }
     }
 
-    fn column(self) -> Column {
+    fn width(self) -> Width {
         match self {
-            PCol::Status => Column::exact(76.0),
-            PCol::Pid => Column::exact(64.0),
-            PCol::Cpu => Column::exact(64.0),
-            PCol::Memory | PCol::Disk | PCol::Network => Column::exact(90.0),
-            PCol::Gpu => Column::exact(60.0),
-            PCol::Power | PCol::PowerTrend => Column::exact(96.0),
-            PCol::Type => Column::initial(120.0).clip(true),
-            PCol::ProcessName => Column::initial(150.0).clip(true),
-            PCol::CommandLine => Column::initial(260.0).clip(true),
-            PCol::GpuEngine => Column::initial(100.0).clip(true),
-            PCol::Publisher => Column::initial(150.0).clip(true),
+            PCol::Status => Width::Exact(76.0),
+            PCol::Pid => Width::Exact(64.0),
+            PCol::Cpu => Width::Exact(64.0),
+            PCol::Memory | PCol::Disk | PCol::Network => Width::Exact(90.0),
+            PCol::Gpu => Width::Exact(60.0),
+            PCol::Power | PCol::PowerTrend => Width::Exact(96.0),
+            PCol::Type => Width::Clip(120.0),
+            PCol::ProcessName => Width::Clip(150.0),
+            PCol::CommandLine => Width::Clip(260.0),
+            PCol::GpuEngine => Width::Clip(100.0),
+            PCol::Publisher => Width::Clip(150.0),
         }
     }
-}
-
-/// Missing setting = Windows' default set; "name" alone = every optional column hidden.
-pub fn parse_columns(v: &str) -> Vec<PCol> {
-    if v.trim().is_empty() {
-        return PCol::DEFAULT.to_vec();
-    }
-    PCol::ALL.into_iter().filter(|c| v.split(',').any(|k| PCol::from_key(k.trim()) == Some(*c))).collect()
-}
-
-/// Name is always shown, so it leads the list and keeps an empty choice distinct from "not set".
-pub fn columns_text(cols: &[PCol]) -> String {
-    std::iter::once("name").chain(cols.iter().map(|c| c.key())).collect::<Vec<_>>().join(",")
 }
 
 pub struct State {
@@ -216,9 +209,48 @@ pub fn end_task(status: &Status, rows: &[ProcessRow], pid: u32, name: &str) {
         status.set(format!("{name} ({pid}) has already exited"));
         return;
     }
+    end_now(status, pid, name);
+}
+
+/// Ends whatever has the number `pid`. Only for a process no reading has named yet; otherwise [`end_task`].
+pub fn end_now(status: &Status, pid: u32, name: &str) {
     status.set(match taskmgr_sys::end_process(pid) {
         Ok(()) => format!("Ended {name} ({pid})"),
         Err(e) => format!("Could not end {name} ({pid}): {e}"),
+    });
+}
+
+/// "End task": asks first where Windows itself would go down with the process.
+pub fn request_end(status: &Status, rows: &[ProcessRow], pid: u32, name: &str) {
+    if !is_critical_process(name) {
+        return end_task(status, rows, pid, name);
+    }
+    status.open(Dialog::Confirm {
+        text: format!(
+            "Do you want to end the system process {name}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data."
+        ),
+        action: ConfirmAction::CriticalEndTask { pid, name: name.to_string() },
+    });
+}
+
+/// Turns Efficiency mode on or off; `confirm`: asks before turning it on.
+fn request_efficiency(status: &Status, pid: u32, name: &str, on: bool, confirm: bool) {
+    if on && confirm {
+        status.open(Dialog::Confirm {
+            text: format!(
+                "Turn on Efficiency mode for {name}?\n\nEfficiency mode will lower process priority and improve power efficiency. It might cause instability for some processes."
+            ),
+            action: ConfirmAction::EfficiencyMode { pid, name: name.to_string() },
+        });
+    } else {
+        set_efficiency(status, pid, name, on);
+    }
+}
+
+pub fn set_efficiency(status: &Status, pid: u32, name: &str, on: bool) {
+    status.set(match taskmgr_sys::set_efficiency_mode(pid, on) {
+        Ok(()) => format!("Efficiency mode {} for {name}", if on { "on" } else { "off" }),
+        Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
     });
 }
 
@@ -281,8 +313,25 @@ fn restart_explorer(status: &Status, rows: &[ProcessRow], p: &ProcessRow) {
     });
 }
 
-/// The right-click menu shared by Processes and Details.
-pub fn process_menu(
+/// The right-click menu of a row that shows `p`, on Processes and Details.
+pub fn process_row_menu(
+    row: &egui::Response,
+    status: &Status,
+    rows: &[ProcessRow],
+    p: &ProcessRow,
+    on_details: bool,
+    confirm_efficiency: bool,
+) {
+    // The start time tells a process from a later one with the same PID.
+    table::row_menu(row, (p.pid, p.start_time), |ui, &(pid, start_time)| {
+        match rows.iter().find(|r| r.pid == pid && r.start_time == start_time) {
+            Some(p) => process_menu(ui, status, rows, p, on_details, confirm_efficiency),
+            None => ui.close(),
+        }
+    });
+}
+
+fn process_menu(
     ui: &mut Ui,
     status: &Status,
     rows: &[ProcessRow],
@@ -299,17 +348,7 @@ pub fn process_menu(
         ui.close();
     }
     if ui.button("End task").clicked() {
-        if is_critical_process(&p.name) {
-            status.open(Dialog::Confirm {
-                text: format!(
-                    "Do you want to end the system process {}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data.",
-                    p.name
-                ),
-                action: ConfirmAction::CriticalEndTask { pid: p.pid, name: p.name.clone() },
-            });
-        } else {
-            end_task(status, rows, p.pid, &p.name);
-        }
+        request_end(status, rows, p.pid, &p.name);
         ui.close();
     }
     if p.name.eq_ignore_ascii_case("explorer.exe") && ui.button("Restart").clicked() {
@@ -328,27 +367,7 @@ pub fn process_menu(
     }
     let mut eco = taskmgr_sys::efficiency_mode(p.pid).unwrap_or(false);
     if ui.checkbox(&mut eco, "Efficiency mode").changed() {
-        if eco {
-            if confirm_efficiency {
-                status.open(Dialog::Confirm {
-                    text: format!(
-                        "Turn on Efficiency mode for {}?\n\nEfficiency mode will lower process priority and improve power efficiency. It might cause instability for some processes.",
-                        p.name
-                    ),
-                    action: ConfirmAction::EfficiencyMode { pid: p.pid, name: p.name.clone() },
-                });
-            } else {
-                status.set(match taskmgr_sys::set_efficiency_mode(p.pid, true) {
-                    Ok(()) => format!("Efficiency mode on for {}", p.name),
-                    Err(e) => format!("Could not change efficiency mode of {}: {e}", p.name),
-                });
-            }
-        } else {
-            status.set(match taskmgr_sys::set_efficiency_mode(p.pid, false) {
-                Ok(()) => format!("Efficiency mode off for {}", p.name),
-                Err(e) => format!("Could not change efficiency mode of {}: {e}", p.name),
-            });
-        }
+        request_efficiency(status, p.pid, &p.name, eco, confirm_efficiency);
         ui.close();
     }
     ui.separator();
@@ -386,10 +405,10 @@ pub fn process_menu(
         if ui.button("Analyze wait chain").clicked() {
             match taskmgr_sys::wait_chain(p.pid) {
                 Ok(chains) => {
-                    let mut names: Vec<(u32, String)> = Vec::new();
+                    let mut names: Vec<(u32, Option<String>)> = Vec::new();
                     for b in chains.iter().flat_map(|c| &c.blocking) {
                         if !names.iter().any(|(q, _)| q == b) {
-                            let n = rows.iter().find(|r| r.pid == *b).map_or("process".to_string(), |r| r.name.clone());
+                            let n = rows.iter().find(|r| r.pid == *b).map(|r| r.name.clone());
                             names.push((*b, n));
                         }
                     }
@@ -445,29 +464,6 @@ pub fn process_menu(
 /// Shown where per-process network data needs elevation.
 pub const NET_HINT: &str = "Per-process network needs administrator: use Run as administrator";
 
-/// Task Manager style heat: transparent at 0, amber at the top of the scale.
-fn heat(ui: &Ui, fraction: f32) -> Color32 {
-    let base = if ui.visuals().dark_mode { Color32::from_rgb(180, 120, 0) } else { Color32::from_rgb(255, 200, 40) };
-    base.gamma_multiply((0.08 + fraction.clamp(0.0, 1.0) * 0.7).min(0.78))
-}
-
-fn header_menu(ui: &mut Ui, columns: &mut Vec<PCol>) {
-    ui_common::MenuItem::new("Name").checked(true).enabled(false).ui(ui);
-    for c in PCol::ALL {
-        let mut on = columns.contains(&c);
-        if ui_common::menu_check(ui, None, c.header(), &mut on).clicked() {
-            if on {
-                if !columns.contains(&c) {
-                    columns.push(c);
-                    columns.sort_by_key(|x| PCol::ALL.iter().position(|a| a == x).unwrap_or(0));
-                }
-            } else {
-                columns.retain(|x| *x != c);
-            }
-        }
-    }
-}
-
 impl State {
     pub fn new(
         status: Status,
@@ -497,9 +493,7 @@ impl State {
     pub fn show(&mut self, ui: &mut Ui, snap: &Snapshot) -> bool {
         let before_cols = self.columns.clone();
         let rows = &snap.processes;
-        if self.selected.is_some()
-            && ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && ui.ctx().memory(|m| m.focused().is_none())
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
         {
             self.end_selected(rows);
         }
@@ -593,7 +587,7 @@ impl State {
 
         // Enter expands/collapses an app row in Processes
         if ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && ui.ctx().memory(|m| m.focused().is_none())
+            && dialogs::page_has_keys(ui.ctx())
             && let Some((pid, _)) = &self.selected
             && lines.iter().any(|line| matches!(line, Line::App(root, _, n) if rows[*root].pid == *pid && *n > 0))
             && !self.expanded.remove(pid)
@@ -613,33 +607,22 @@ impl State {
         let net_pct = |bps: f64| if link_bps <= 0.0 { 0.0 } else { bps * 8.0 * 100.0 / link_bps };
         let percent = self.percent;
         let totals = ColumnTotals::of(sys);
-        let row_h = 22.0;
 
         let mut clicked_sort = None;
         let mut toggle_group = None;
         let mut toggle_app = None;
         let cols = self.columns.clone();
         let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(200.0).clip(true));
-        for &col in &cols {
-            table = table.column(col.column());
-        }
-        if let Some(line_idx) = scroll_to_line {
-            table = table.scroll_to_row(line_idx, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
+        let widths: Vec<Width> = std::iter::once(Width::Fill(200.0)).chain(cols.iter().map(|c| c.width())).collect();
+        table::show(ui, "processes", &widths, scroll_to_line, |t| {
+            t.header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
                 h.col(|ui| {
                     let resp = sort_header_total(ui, "Name", None, self.sort.arrow(SortKey::Name));
                     if resp.clicked() {
                         clicked_sort = Some(SortKey::Name);
                     }
                     resp.context_menu(|ui| {
-                        header_menu(ui, &mut self.columns);
+                        columns::header_menu(ui, &mut self.columns);
                     });
                 });
                 for &col in &cols {
@@ -654,18 +637,18 @@ impl State {
                     .map(ColumnTotals::label);
                     h.col(|ui| {
                         let resp =
-                            sort_header_total(ui, col.header(), total.as_deref(), self.sort.arrow(col.sort_key()));
+                            sort_header_total(ui, col.title(), total.as_deref(), self.sort.arrow(col.sort_key()));
                         if resp.clicked() {
                             clicked_sort = Some(col.sort_key());
                         }
                         resp.context_menu(|ui| {
-                            header_menu(ui, &mut self.columns);
+                            columns::header_menu(ui, &mut self.columns);
                         });
                     });
                 }
             })
             .body(|body| {
-                body.rows(row_h, lines.len(), |mut row| {
+                body.rows(table::ROW, lines.len(), |mut row| {
                     let p: &ProcessRow = match lines[row.index()] {
                         Line::Header(g, n) => {
                             let gi = g as usize;
@@ -725,7 +708,7 @@ impl State {
                     });
                     let paint_heat = |ui: &mut Ui, fraction: f32| {
                         let r = ui.max_rect();
-                        ui.painter().rect_filled(r, 0.0, heat(ui, fraction));
+                        ui.painter().rect_filled(r, 0.0, table::heat_color(ui.visuals().dark_mode, fraction));
                         let cell_hovered = pointer_pos.is_some_and(|pos| r.y_range().contains(pos.y));
                         if cell_hovered && !is_sel {
                             ui.painter().rect_filled(r, 0.0, ui.visuals().widgets.hovered.bg_fill);
@@ -830,11 +813,10 @@ impl State {
                         Line::App(i, _, _) => &rows[i],
                         _ => p,
                     };
-                    resp.context_menu(|ui| {
-                        process_menu(ui, &self.status, rows, target, false, self.confirm_efficiency)
-                    });
+                    process_row_menu(&resp, &self.status, rows, target, false, self.confirm_efficiency);
                 });
             });
+        });
         if let Some(pid) = toggle_app
             && !self.expanded.remove(&pid)
         {
@@ -860,26 +842,7 @@ impl State {
             && let Some((pid, name)) = &self.selected
         {
             let eco = !taskmgr_sys::efficiency_mode(*pid).unwrap_or(false);
-            if eco {
-                if self.confirm_efficiency {
-                    self.status.open(Dialog::Confirm {
-                        text: format!(
-                            "Turn on Efficiency mode for {name}?\n\nEfficiency mode will lower process priority and improve power efficiency. It might cause instability for some processes."
-                        ),
-                        action: ConfirmAction::EfficiencyMode { pid: *pid, name: name.clone() },
-                    });
-                } else {
-                    self.status.set(match taskmgr_sys::set_efficiency_mode(*pid, true) {
-                        Ok(()) => format!("Efficiency mode on for {name}"),
-                        Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
-                    });
-                }
-            } else {
-                self.status.set(match taskmgr_sys::set_efficiency_mode(*pid, false) {
-                    Ok(()) => format!("Efficiency mode off for {name}"),
-                    Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
-                });
-            }
+            request_efficiency(&self.status, *pid, name, eco, self.confirm_efficiency);
         }
         if ui_common::command_button(ui, ui_common::Icon::Close, "End task", can_action, "").clicked() {
             self.end_selected(&snap.processes);
@@ -892,36 +855,7 @@ impl State {
 
     pub fn end_selected(&mut self, rows: &[ProcessRow]) {
         if let Some((pid, name)) = self.selected.take() {
-            if is_critical_process(&name) {
-                self.status.open(Dialog::Confirm {
-                    text: format!(
-                        "Do you want to end the system process {name}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data."
-                    ),
-                    action: ConfirmAction::CriticalEndTask { pid, name },
-                });
-            } else {
-                end_task(&self.status, rows, pid, &name);
-            }
+            request_end(&self.status, rows, pid, &name);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pcol_keys_and_round_trip() {
-        for col in PCol::ALL {
-            assert_eq!(PCol::from_key(col.key()), Some(col));
-        }
-        let text = columns_text(&PCol::DEFAULT);
-        let parsed = parse_columns(&text);
-        assert_eq!(parsed, PCol::DEFAULT.to_vec());
-        assert_eq!(parse_columns(""), PCol::DEFAULT.to_vec());
-        assert_eq!(parse_columns("invalid,junk"), Vec::<PCol>::new());
-        assert_eq!(parse_columns(&columns_text(&[])), Vec::<PCol>::new());
-        assert_eq!(parse_columns("cpu,type,cpu"), vec![PCol::Type, PCol::Cpu]);
-        assert_eq!(parse_columns("type,process_name,cpu"), vec![PCol::Type, PCol::ProcessName, PCol::Cpu]);
     }
 }

@@ -8,11 +8,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{AppHistory, AppUsage, format_bytes, format_ole_date};
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
+use crate::columns::{self, Fixed, TableColumn};
 use crate::details::format_cpu_time;
+use crate::table::{self, Width};
 
 enum Load {
     Idle,
@@ -31,13 +32,12 @@ pub enum Col {
     Download,
 }
 
-pub type Sort = Col;
+impl TableColumn for Col {
+    const ALL: &[Self] = &[Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
+    const DEFAULT: &[Self] = &[Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::Name);
 
-impl Col {
-    pub const ALL: [Col; 6] = [Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
-    pub const DEFAULT: [Col; 6] = [Col::Name, Col::Cpu, Col::Network, Col::Metered, Col::Upload, Col::Download];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::Name => "name",
             Col::Cpu => "cpu",
@@ -48,11 +48,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|s| s.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::Name => "Name",
             Col::Cpu => "CPU time",
@@ -62,28 +58,6 @@ impl Col {
             Col::Download => "Downloads",
         }
     }
-
-    fn column(self) -> Column {
-        match self {
-            Col::Name => Column::remainder().at_least(220.0).clip(true),
-            _ => Column::exact(110.0),
-        }
-    }
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::Name) {
-        cols.insert(0, Col::Name);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
 }
 
 #[derive(Default, Clone)]
@@ -95,11 +69,7 @@ struct Baseline {
 }
 
 fn baseline_path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("oxidows").join("app-history-baseline.tsv"))
+    Some(crate::settings::config_dir()?.join("app-history-baseline.tsv"))
 }
 
 impl Baseline {
@@ -311,42 +281,22 @@ impl State {
                     scroll_to = Some(new_i);
                 }
                 let cols = self.columns.clone();
-                let mut table = TableBuilder::new(ui)
-                    .resizable(true)
-                    .sense(egui::Sense::click())
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-                for (idx, &c) in cols.iter().enumerate() {
-                    table = table.column(if idx == 0 {
-                        Column::remainder().at_least(220.0).clip(true)
-                    } else {
-                        c.column()
-                    });
-                }
-                if let Some(i) = scroll_to {
-                    table = table.scroll_to_row(i, Some(egui::Align::Center));
-                }
-                table
-                    .header(SORT_HEADER_HEIGHT, |mut hd| {
+                let mut widths = vec![Width::Exact(110.0); cols.len()];
+                widths[0] = Width::Fill(220.0);
+                table::show(ui, "history", &widths, scroll_to, |t| {
+                    t.header(SORT_HEADER_HEIGHT, |mut hd| {
                         for &c in &cols {
                             hd.col(|ui| {
                                 let resp = sort_header(ui, c.title(), self.sort.arrow(c));
                                 if resp.clicked() {
                                     clicked = Some(c);
                                 }
-                                resp.context_menu(|ui| {
-                                    ui_common::column_chooser_menu(
-                                        ui,
-                                        &Col::ALL,
-                                        &mut self.columns,
-                                        Some(("Name", Col::Name)),
-                                        |c| c.title(),
-                                    );
-                                });
+                                resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                             });
                         }
                     })
                     .body(|body| {
-                        body.rows(22.0, apps.len(), |mut row| {
+                        body.rows(table::ROW, apps.len(), |mut row| {
                             let a = &apps[row.index()];
                             row.set_selected(self.selected.as_deref() == Some(a.name.as_str()));
                             for &c in &cols {
@@ -376,11 +326,12 @@ impl State {
                             }
                         });
                     });
+                });
                 if pick.is_some() {
                     self.selected = pick;
                 }
                 if let Some(k) = clicked {
-                    self.sort.click(k, k != Sort::Name);
+                    self.sort.click(k, k != Col::Name);
                 }
             }
         }
@@ -417,12 +368,12 @@ impl State {
             .collect();
         v.sort_by(|a, b| {
             let o = match self.sort.key {
-                Sort::Name => cmp_text(&a.name, &b.name),
-                Sort::Cpu => a.cpu_cycles.cmp(&b.cpu_cycles),
-                Sort::Network => (a.bytes_sent + a.bytes_received).cmp(&(b.bytes_sent + b.bytes_received)),
-                Sort::Upload => a.bytes_sent.cmp(&b.bytes_sent),
-                Sort::Download => a.bytes_received.cmp(&b.bytes_received),
-                Sort::Metered => a.metered_bytes.cmp(&b.metered_bytes),
+                Col::Name => cmp_text(&a.name, &b.name),
+                Col::Cpu => a.cpu_cycles.cmp(&b.cpu_cycles),
+                Col::Network => (a.bytes_sent + a.bytes_received).cmp(&(b.bytes_sent + b.bytes_received)),
+                Col::Upload => a.bytes_sent.cmp(&b.bytes_sent),
+                Col::Download => a.bytes_received.cmp(&b.bytes_received),
+                Col::Metered => a.metered_bytes.cmp(&b.metered_bytes),
             };
             self.sort.apply(o).then_with(|| cmp_text(&a.name, &b.name))
         });
@@ -442,12 +393,5 @@ mod tests {
         assert_eq!(p.at, 46_000.5);
         assert_eq!(p.apps.get("chrome.exe"), Some(&(10, 20, 30, 5)));
         assert_eq!(Baseline::parse("x\t1\t2\t3\n").apps.get("x"), Some(&(1, 2, 3, 0)));
-    }
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::Name, Col::Cpu, Col::Metered];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

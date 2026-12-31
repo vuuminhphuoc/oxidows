@@ -2,12 +2,12 @@
 //! slow service never freezes the window.
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{Service, ServiceState, Snapshot};
 use taskmgr_sys::ServiceAction;
 use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
 
 use crate::Status;
+use crate::table::{self, Width};
 
 /// The columns, in order; any of them sorts the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -153,20 +153,10 @@ impl State {
         }
         let mut action = None;
         let mut clicked = None;
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(200.0).clip(true))
-            .column(Column::exact(70.0))
-            .column(Column::remainder().clip(true))
-            .column(Column::exact(90.0))
-            .column(Column::initial(170.0).clip(true));
-        if let Some(i) = scroll_to {
-            table = table.scroll_to_row(i, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
+        let widths =
+            [Width::Clip(200.0), Width::Exact(70.0), Width::Fill(160.0), Width::Exact(90.0), Width::Clip(170.0)];
+        table::show(ui, "services", &widths, scroll_to, |t| {
+            t.header(SORT_HEADER_HEIGHT, |mut h| {
                 for c in Col::ALL {
                     h.col(|ui| {
                         if sort_header(ui, c.title(), self.sort.arrow(c)).clicked() {
@@ -176,7 +166,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(20.0, view.len(), |mut row| {
+                body.rows(table::ROW_DENSE, view.len(), |mut row| {
                     let s = view[row.index()];
                     row.set_selected(self.selected.as_deref() == Some(s.name.as_str()));
                     row.col(|ui| {
@@ -198,7 +188,10 @@ impl State {
                     if resp.clicked() {
                         self.selected = Some(s.name.clone());
                     }
-                    resp.context_menu(|ui| {
+                    table::row_menu(&resp, s.name.clone(), |ui, name| {
+                        let Some(s) = services.iter().find(|s| s.name == *name) else {
+                            return ui.close();
+                        };
                         for (label, a, ok) in [
                             ("Start", ServiceAction::Start, s.state == ServiceState::Stopped),
                             ("Stop", ServiceAction::Stop, s.state == ServiceState::Running),
@@ -221,6 +214,7 @@ impl State {
                     });
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, false);
         }

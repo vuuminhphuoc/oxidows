@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use egui::{RichText, Ui};
 
 use crate::Status;
+use crate::columns::{self, TableColumn};
 
 pub use ui_common::Theme;
 
@@ -125,11 +126,11 @@ impl Default for Settings {
             run_as_admin: AdminMode::Off,
             group_by_type: true,
             values_pct: false,
-            processes_columns: crate::processes::columns_text(&crate::processes::PCol::DEFAULT),
-            details_columns: crate::details::columns_text(&crate::details::Col::DEFAULT),
-            users_columns: crate::users::columns_text(&crate::users::Col::DEFAULT),
-            startup_columns: crate::startup::columns_text(&crate::startup::Col::DEFAULT),
-            history_columns: crate::history::columns_text(&crate::history::Col::DEFAULT),
+            processes_columns: columns::to_text(crate::processes::PCol::DEFAULT),
+            details_columns: columns::to_text(crate::details::Col::DEFAULT),
+            users_columns: columns::to_text(crate::users::Col::DEFAULT),
+            startup_columns: columns::to_text(crate::startup::Col::DEFAULT),
+            history_columns: columns::to_text(crate::history::Col::DEFAULT),
             show_full_account_name: false,
             history_all_processes: false,
             confirm_efficiency_mode: true,
@@ -151,15 +152,20 @@ impl Default for Settings {
 /// Where a start that hands over to the elevated task leaves its command line (the task can't
 /// pass one on): `/startup` from Settings > Apps > Startup, for example.
 pub fn handoff_path() -> Option<PathBuf> {
-    Some(path()?.with_file_name("taskmgr-launch.txt"))
+    Some(config_dir()?.join("taskmgr-launch.txt"))
 }
 
-fn path() -> Option<PathBuf> {
+/// The folder of everything the app saves, except the timeline.
+pub fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("oxidows").join("taskmgr.ini"))
+    Some(base.join("oxidows"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(config_dir()?.join("taskmgr.ini"))
 }
 
 impl Settings {
