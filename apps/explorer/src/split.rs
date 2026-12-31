@@ -395,6 +395,7 @@ impl Split {
         let name = explorer_core::unique_name("New folder", &self.entries);
         match std::fs::create_dir(self.cur.join(&name)) {
             Ok(()) => {
+                app.push_undo(crate::undo::Undoable::NewFolder(self.cur.join(&name)));
                 self.pending_select = Some(name);
                 self.pending_rename = true;
                 self.view_key = None;
@@ -1035,8 +1036,11 @@ impl Split {
                 match outcome {
                     Ok(explorer_sys::MenuOutcome::Host(verb)) if verb == "rename" => self.begin_rename(),
                     Ok(explorer_sys::MenuOutcome::Host(_)) => {}
-                    Ok(explorer_sys::MenuOutcome::Invoked(v)) if !v.is_empty() => {
-                        self.changed_at.get_or_insert_with(Instant::now);
+                    Ok(explorer_sys::MenuOutcome::Invoked(v)) => {
+                        if !v.is_empty() {
+                            self.changed_at.get_or_insert_with(Instant::now);
+                        }
+                        app.after_menu(&v);
                     }
                     Ok(_) => {}
                     Err(e) => app.status = Some(format!("Menu: {e}")),
@@ -1077,6 +1081,13 @@ impl App {
             } else {
                 self.status = Some("The items are already in that folder".into());
             }
+            return;
+        }
+        if mv && paths.iter().any(|p| explorer_core::archive_of(p).is_some()) {
+            self.status = Some(crate::ARCHIVE_READ_ONLY.into());
+            return;
+        }
+        if self.archive_drop(&paths, &dest) {
             return;
         }
         self.run_op(if mv { FileOp::Move } else { FileOp::Copy }, paths, Some(dest));

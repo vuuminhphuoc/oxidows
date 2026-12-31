@@ -19,7 +19,7 @@ as the feature.
 | Settings: default start page, update speed, always on top | done | in groups, a switch for each setting that is on or off; a click anywhere on its row turns it over |
 | Settings: theme (light / dark / system) | done | |
 | Settings: other options | done | Show full account name, Show history for all processes, Ask me before applying Efficiency mode |
-| Settings: hide when minimized | done | the tray icon brings the window back |
+| Settings: hide when minimized | done | the tray icon brings the window back, also after Windows Explorer was restarted |
 | Settings: minimize on use | done | after Switch to |
 | Settings persisted between runs | done | `%APPDATA%\oxidows\taskmgr.ini` |
 | Replace Ctrl+Shift+Esc / taskmgr.exe | done | Settings > System: IFEO `Debugger`, asks for admin (UAC) itself; restore gives back Task Manager or the tool that had it; `--restore-default`; `taskmgr /startup` opens Startup |

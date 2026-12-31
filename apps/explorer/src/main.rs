@@ -42,7 +42,7 @@ enum Msg {
     /// Phones and other devices under This PC.
     Devices(Vec<explorer_sys::ShellDevice>),
     /// A file operation finished, with what it did if that can be undone.
-    OpDone(String, std::io::Result<bool>, Option<undo::Undoable>),
+    OpDone(String, std::io::Result<bool>, undo::After),
     /// The watched folder changed on disk.
     Changed(PathBuf),
     Icon(IconKey, Option<explorer_sys::IconImage>),
@@ -202,6 +202,9 @@ pub struct MapDrive {
     pub path: String,
     pub persistent: bool,
 }
+
+/// Said instead of changing something in an archive shown like a folder.
+const ARCHIVE_READ_ONLY: &str = "Archives can only be read here. Extract the files first to change them.";
 
 /// How many closed tabs Ctrl+Shift+T can bring back.
 const MAX_CLOSED_TABS: usize = 20;
@@ -599,6 +602,16 @@ impl App {
                     .map_or(0, |d| d.as_secs() as i64);
                 let today = (now + offset).div_euclid(86_400);
                 let q = explorer_core::Query::parse(&query, today);
+
+                if explorer_core::archive_of(&root).is_some() {
+                    let r = search_archive(&root, &q, offset, &cancel, &mut out);
+                    if !cancel.load(Ordering::Relaxed) {
+                        out.flush();
+                        let _ = tx.send(Msg::Done(generation, r.map_err(|e| (e.to_string(), false)), t.elapsed()));
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
 
                 let mut backend = "Everything";
                 let mut ev_done = false;
@@ -1092,26 +1105,7 @@ impl App {
         } else {
             format!("{what} {} items", sources.len())
         };
-        self.ops_running += 1;
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        thread::Builder::new()
-            .name("file-op".into())
-            .spawn(move || {
-                let pre = undo::snapshot_targets(&sources, dest.as_deref());
-                let r = explorer_sys::file_op(op, &sources, dest.as_deref());
-                // Skip in the Replace dialog still reports success: say what actually happened.
-                let desc = if op == FileOp::Move && matches!(r, Ok(true)) {
-                    let moved = sources.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).count();
-                    if moved < sources.len() { dnd::moved_text(moved, sources.len()) } else { desc }
-                } else {
-                    desc
-                };
-                // Recorded even when cancelled part-way: whatever was done can be undone.
-                let rec = if r.is_ok() { undo::record(op, &sources, dest.as_deref(), &pre) } else { None };
-                let _ = tx.send(Msg::OpDone(desc, r, rec));
-                ctx.request_repaint();
-            })
-            .expect("spawn file-op thread");
+        self.run_op_as(op, sources, dest, desc, |after| after);
     }
 
     fn drain(&mut self) {
@@ -1128,7 +1122,11 @@ impl App {
                         if e.name.starts_with(explorer_core::SHELL)
                             && let Some(l) = &e.label
                         {
-                            self.shell_labels.insert(PathBuf::from(&e.name), l.clone());
+                            let path = PathBuf::from(&e.name);
+                            // Search results in an archive have their folder in front.
+                            let in_archive = explorer_core::archive_of(&path).is_some();
+                            let name = l.rsplit('\\').next().filter(|_| in_archive).unwrap_or(l);
+                            self.shell_labels.insert(path, name.to_owned());
                         }
                     }
                     self.entries.extend(batch);
@@ -1238,14 +1236,14 @@ impl App {
                     };
                     self.icons.insert(key, state);
                 }
-                Msg::OpDone(desc, r, rec) => {
+                Msg::OpDone(desc, r, after) => {
                     self.ops_running -= 1;
-                    if let Some(u) = rec {
-                        self.push_undo(u);
-                    }
+                    self.after_op(after);
                     self.status = Some(match r {
                         // An undo/redo step: keep the "Undo …" message.
-                        Ok(true) if desc.is_empty() => self.status.take().unwrap_or_default(),
+                        Ok(true) if desc.is_empty() => {
+                            self.status.take().filter(|s| s != undo::WAIT).unwrap_or_default()
+                        }
                         Ok(true) => desc,
                         Ok(false) => "Cancelled".into(),
                         Err(e) => format!("Error: {e}"),
@@ -1543,7 +1541,9 @@ impl App {
     fn name_in_parent(&self, parent: &Path) -> Option<String> {
         match classify(&self.cur) {
             Place::Server(s) => Some(s),
-            _ if self.cur.starts_with(explorer_core::SHELL) || classify(parent).names_are_paths() => {
+            _ if classify(parent).names_are_paths()
+                || (self.cur.starts_with(explorer_core::SHELL) && explorer_core::archive_of(&self.cur).is_none()) =>
+            {
                 Some(self.cur.to_string_lossy().into_owned())
             }
             _ => Path::new(self.cur.to_string_lossy().trim_end_matches('\\'))
@@ -1649,6 +1649,8 @@ impl App {
         let path = self.child(&e.name);
         if e.is_dir {
             self.navigate(path);
+        } else if let Some(folder) = self.archive_folder(&path) {
+            self.navigate(folder);
         } else if path.starts_with(explorer_core::SHELL) {
             if let Err(err) = explorer_sys::shell_open(self.hwnd, &path) {
                 self.status = Some(format!("Could not open {}: {err}", e.display()));
@@ -1658,10 +1660,33 @@ impl App {
         }
     }
 
+    /// The place that shows the archive file `path` like a folder; `None` when it opens like any
+    /// other file: not an archive, the setting is off, or another app (7-Zip…) opens these.
+    fn archive_folder(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_str()?;
+        let on = self.persist.settings.archives_as_folders && classify(path) != Place::RecycleBin;
+        // One archive inside another is a file to the shell: it opens that itself.
+        if !on || !explorer_core::is_archive_name(name) || path.starts_with(explorer_core::SHELL) {
+            return None;
+        }
+        let ext = name.rsplit('.').next()?;
+        (explorer_sys::opens_in_explorer(ext) && explorer_sys::shell_browses(path))
+            .then(|| explorer_core::shell_path(&path.to_string_lossy()))
+    }
+
+    /// In a zip file or another archive shown like a folder. Files can be opened and copied out;
+    /// nothing in it is changed from here.
+    pub fn in_archive(&self) -> bool {
+        explorer_core::archive_of(&self.cur).is_some()
+    }
+
     /// What the address box holds when editing starts: the path, or for a phone's folders
     /// the names the breadcrumbs show ("This PC\Galaxy S24\Internal storage\DCIM"), as
     /// Explorer does. `submit_address` reads both forms back.
     pub fn address_text(&self) -> String {
+        if self.in_archive() {
+            return explorer_core::shell_parsing(&self.cur).into_owned();
+        }
         if matches!(classify(&self.cur), Place::Shell(_)) {
             let crumbs = self.crumbs(&self.cur);
             // Only when every level has a name (raw IDs contain backslashes themselves).
@@ -1791,8 +1816,17 @@ impl App {
         if matches!(classify(&p), Place::Shell(_)) {
             return self.go_or_open(p);
         }
+        // `C:\a.zip` or `C:\a.zip\folder`: typed, so also when another app opens such files.
+        let archive = explorer_core::archive_path(&p, |a| {
+            self.persist.settings.archives_as_folders && a.is_file() && explorer_sys::shell_browses(a)
+        });
         if matches!(classify(&p), Place::Network | Place::Server(_)) || p.is_dir() {
             self.navigate(p);
+        } else if let Some(folder) = archive.filter(|f| {
+            explorer_core::archive_of(f).is_some_and(|a| explorer_core::shell_path(&a.to_string_lossy()) == *f)
+                || explorer_sys::shell_is_folder(f)
+        }) {
+            self.navigate(folder);
         } else if p.exists() {
             if let Err(e) = explorer_sys::open(&p) {
                 self.status = Some(format!("Could not open {}: {e}", p.display()));
@@ -2032,6 +2066,10 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        if cut && self.in_archive() {
+            self.status = Some(ARCHIVE_READ_ONLY.into());
+            return;
+        }
         if self.in_shell_folder() || paths.iter().any(|p| p.starts_with(explorer_core::SHELL)) {
             // The shell's data object: files on a phone can then be pasted anywhere.
             if let Err(e) = explorer_sys::shell_verb(self.hwnd, &self.cur, &paths, if cut { "cut" } else { "copy" }) {
@@ -2063,24 +2101,59 @@ impl App {
 
     /// Runs a shell copy, move or delete (to or from a phone) off the UI thread; the shell
     /// shows its own progress and confirmation dialogs.
-    fn run_shell_op(&mut self, desc: String, f: impl FnOnce(isize) -> std::io::Result<bool> + Send + 'static) {
+    fn run_shell_op(
+        &mut self,
+        desc: String,
+        f: impl FnOnce(isize) -> (std::io::Result<bool>, undo::After) + Send + 'static,
+    ) {
         self.ops_running += 1;
         let (tx, ctx, hwnd) = (self.tx.clone(), self.ctx.clone(), self.hwnd);
         thread::Builder::new()
             .name("shell-op".into())
             .spawn(move || {
-                let r = f(hwnd);
-                let _ = tx.send(Msg::OpDone(desc, r, None));
+                let (r, after) = f(hwnd);
+                let _ = tx.send(Msg::OpDone(desc, r, after));
                 ctx.request_repaint();
             })
             .expect("spawn shell-op thread");
     }
 
+    /// A shell copy that fills in (item, the copy made), for Ctrl+Z; `with` as in `run_op_as`.
+    fn run_shell_copy(
+        &mut self,
+        desc: String,
+        with: fn(undo::After) -> undo::After,
+        f: impl FnOnce(isize, &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<bool> + Send + 'static,
+    ) {
+        self.run_shell_op(desc, move |hwnd| {
+            let mut made = Vec::new();
+            let r = f(hwnd, &mut made);
+            let after = undo::After::of((!made.is_empty()).then_some(undo::Undoable::Copied(made)));
+            (r, with(after))
+        });
+    }
+
+    fn shell_paste(&mut self, dest: PathBuf) {
+        if !explorer_sys::clipboard_has_data() {
+            self.status = Some("Nothing to paste".into());
+            return;
+        }
+        self.run_shell_copy(
+            "Pasted".into(),
+            |after| after,
+            move |hwnd, made| explorer_sys::shell_paste(hwnd, &dest, made),
+        );
+    }
+
     pub fn paste_into(&mut self, dest: PathBuf) {
+        if explorer_core::archive_of(&dest).is_some() {
+            self.status = Some(ARCHIVE_READ_ONLY.into());
+            return;
+        }
         if matches!(classify(&dest), Place::Shell(_)) {
             // Into a phone folder: the shell's copy engine talks MTP (the folder's own Paste
             // verb does nothing there).
-            return self.run_shell_op("Pasted".into(), move |hwnd| explorer_sys::shell_paste(hwnd, &dest));
+            return self.shell_paste(dest);
         }
         if classify(&dest).is_page() {
             return;
@@ -2089,7 +2162,7 @@ impl App {
             // Not files on disk (copied from a phone, say): the shell copies any data object
             // Explorer itself could paste.
             if cfg!(windows) {
-                return self.run_shell_op("Pasted".into(), move |hwnd| explorer_sys::shell_paste(hwnd, &dest));
+                return self.shell_paste(dest);
             }
             self.status = Some("Nothing to paste".into());
             return;
@@ -2117,8 +2190,12 @@ impl App {
             if paths.is_empty() {
                 return;
             }
+            if self.in_archive() {
+                self.status = Some(ARCHIVE_READ_ONLY.into());
+                return;
+            }
             let desc = format!("Deleted {} item(s)", paths.len());
-            return self.run_shell_op(desc, move |hwnd| explorer_sys::shell_delete(hwnd, &paths));
+            return self.run_shell_op(desc, move |hwnd| (explorer_sys::shell_delete(hwnd, &paths), undo::After::Keep));
         }
         self.run_op(if permanently { FileOp::Delete } else { FileOp::Recycle }, paths, None);
     }
@@ -2173,7 +2250,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let r = explorer_sys::map_drive(letter, &remote, persistent, true).map(|()| true);
-            let _ = tx.send(Msg::OpDone(format!("Mapped {letter}: to {}", remote.display()), r, None));
+            let _ = tx.send(Msg::OpDone(format!("Mapped {letter}: to {}", remote.display()), r, undo::After::Keep));
             ctx.request_repaint();
         });
     }
@@ -2204,6 +2281,7 @@ impl App {
                 if !verb.is_empty() {
                     self.changed_at.get_or_insert_with(Instant::now);
                 }
+                self.after_menu(&verb);
             }
             Ok(explorer_sys::MenuOutcome::Dismissed) => {}
             Err(e) => self.status = Some(format!("Menu: {e}")),
@@ -2225,6 +2303,7 @@ impl App {
         }
         match explorer_sys::create_new(&self.cur, item) {
             Ok(path) => {
+                self.after_op(undo::After::Lost);
                 self.selected.clear();
                 self.pending_select = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 // A new shortcut opens Windows' Create Shortcut wizard, which names it.
@@ -2238,6 +2317,9 @@ impl App {
     /// Paste is offered when the clipboard has files or shell items. Checked at most twice a
     /// second.
     pub fn can_paste(&mut self) -> bool {
+        if self.in_archive() {
+            return false;
+        }
         let fresh = self.paste_ready.1.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
         if !fresh {
             self.paste_ready = (explorer_sys::clipboard_has_data(), Some(Instant::now()));
@@ -2663,7 +2745,16 @@ impl App {
                         self.open_entry(e);
                     } else {
                         for e in sel.iter().filter(|e| !e.is_dir) {
-                            let _ = explorer_sys::open(&self.child(&e.name));
+                            // Not `open_entry`: that goes into an archive, and the rest would be sought there.
+                            let path = self.child(&e.name);
+                            let r = if path.starts_with(explorer_core::SHELL) {
+                                explorer_sys::shell_open(self.hwnd, &path)
+                            } else {
+                                explorer_sys::open(&path)
+                            };
+                            if let Err(err) = r {
+                                self.status = Some(format!("Could not open {}: {err}", e.display()));
+                            }
                         }
                     }
                 }
@@ -2769,6 +2860,7 @@ impl eframe::App for App {
 
         // A drop from another program finished (the shell did the copy or move): show the result.
         if self.drop_host.as_ref().is_some_and(|h| h.take_dropped()) {
+            self.after_op(undo::After::Lost);
             self.refresh();
             self.refresh_split();
         }
@@ -3038,6 +3130,47 @@ fn walk_search(root: &Path, query: &str, offset: i64, search_contents: bool, can
             }
         }
     });
+}
+
+/// Searches the archive folder `root` and the folders in it, by everything but file contents.
+fn search_archive(
+    root: &Path,
+    q: &explorer_core::Query,
+    offset: i64,
+    cancel: &AtomicBool,
+    out: &mut SearchOut,
+) -> std::io::Result<()> {
+    if q.content.is_some() {
+        return Err(std::io::Error::other("The contents of files in an archive can't be searched"));
+    }
+    let mut folders = std::collections::VecDeque::from([root.to_path_buf()]);
+    let mut result = Ok(());
+    while let Some(dir) = folders.pop_front() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let listed = explorer_sys::shell_list(&dir, cancel, &mut |batch| {
+            for mut e in batch {
+                if e.is_dir {
+                    folders.push_back(PathBuf::from(&e.name));
+                }
+                if q.matches(&e, offset) {
+                    // Shown with the folder it is in, as other results are.
+                    if let (Some(label), Ok(folder)) = (&mut e.label, dir.strip_prefix(root))
+                        && !folder.as_os_str().is_empty()
+                    {
+                        *label = folder.join(&*label).to_string_lossy().into_owned();
+                    }
+                    out.push(e);
+                }
+            }
+        });
+        // The rest is still searched, but the answer is not "nothing matches".
+        if let Err(e) = listed {
+            result = Err(e);
+        }
+    }
+    result
 }
 
 fn recent_files(max: usize) -> Vec<Entry> {
@@ -3383,6 +3516,13 @@ impl App {
                                 "Expand to open folder in navigation pane",
                             );
                             ui.checkbox(&mut self.persist.settings.show_libraries, "Show libraries in navigation pane");
+                            ui.checkbox(
+                                &mut self.persist.settings.archives_as_folders,
+                                "Open zip files and other archives like folders",
+                            )
+                            .on_hover_text(
+                                "Only where Windows' own Explorer opens them, not when another app such as 7-Zip does.",
+                            );
                             ui.checkbox(&mut self.persist.settings.fast_file_ops, "Copy and delete many files faster")
                                 .on_hover_text(
                                     "Works on several files at once on this PC's own drives. Turn off to use only \
@@ -3405,6 +3545,7 @@ impl App {
                             self.persist.settings.nav_expand_to_open = false;
                             self.persist.settings.show_libraries = true;
                             self.persist.settings.fast_file_ops = true;
+                            self.persist.settings.archives_as_folders = true;
                             self.status = Some("View settings restored to defaults".into());
                         }
                     }
