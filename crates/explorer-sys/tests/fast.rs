@@ -139,6 +139,9 @@ fn paths_over_260_characters() {
     assert_eq!(run_quietly(FileOp::Copy, &src, Some(&t.at("dst")), &RULES).unwrap(), Outcome::default());
     let copy = deep.to_string_lossy().replace(r"\src\deep", r"\dst\deep");
     assert_eq!(fs::read_to_string(Path::new(&copy).join("end.txt")).unwrap(), "end");
+    // Windows can't put an item with such a path back from the bin, so it gets to ask.
+    let end = PathBuf::from(deep.join("end.txt").to_string_lossy().trim_start_matches(r"\\?\"));
+    assert_eq!(run_quietly(FileOp::Recycle, &[end], None, &RULES), Err(Refused::Because("long path")));
     run_quietly(FileOp::Delete, &src, None, &RULES).unwrap();
     assert!(!src[0].exists());
 }
@@ -170,10 +173,11 @@ fn delete_takes_read_only_files_and_leaves_files_in_use() {
     let busy = t.put(r"src\tree\d1\busy.db", "busy");
     let held = fs::File::options().read(true).share_mode(0).open(&busy).unwrap();
     run_quietly(FileOp::Delete, std::slice::from_ref(&tree), None, &RULES).unwrap();
-    // Only the file in use and the folders above it are left.
-    assert_eq!(snapshot(&tree).len(), 2, "{:?}", fs::read_dir(&tree).unwrap().collect::<Vec<_>>());
-    assert!(busy.exists() && beside.exists());
     drop(held);
+    // Only the file in use and the folders above it are left.
+    let left = snapshot(&tree);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(busy.exists() && beside.exists());
     run_quietly(FileOp::Delete, std::slice::from_ref(&tree), None, &RULES).unwrap();
     assert!(!tree.exists() && beside.exists());
 }
@@ -221,7 +225,8 @@ fn refuses_what_needs_a_question_or_is_special() {
         run_quietly(FileOp::Delete, std::slice::from_ref(&tree), None, &few),
         Err(Refused::Because("few files"))
     );
-    assert_eq!(snapshot(&tree).len(), 1 + 5 + 15 + 1 + 300 + 4 - 1);
+    // Nothing was touched: folders d0-d4 with three each, empty\folder, and the files.
+    assert_eq!(snapshot(&tree).len(), 5 + 15 + 2 + 300 + 4);
 }
 
 /// What the shell's own Recycle Bin window lists as (name, original folder); with `restore`, it
@@ -251,8 +256,9 @@ fn recycled_folder_is_in_the_bin_like_any_other() {
     fs::rename(&tree, &item).unwrap();
     let before = snapshot(&item);
 
-    run_quietly(FileOp::Recycle, std::slice::from_ref(&item), None, &RULES).unwrap();
-    assert!(!item.exists());
+    let out = run_quietly(FileOp::Recycle, std::slice::from_ref(&item), None, &RULES).unwrap();
+    println!("{out:?}");
+    assert!(!item.exists(), "{out:?}");
     let ours = explorer_sys::recycle_bin_items();
     let it = ours.iter().find(|i| i.original == item).expect("in the bin");
     assert!(it.is_dir && it.size > 1000, "{it:?}");

@@ -466,6 +466,10 @@ fn check(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, rules: &Rules) ->
                 return no("a special folder");
             }
             if op == FileOp::Recycle {
+                // Windows asks about these: it could not put them back from the bin.
+                if sources.iter().any(|s| s.to_string_lossy().encode_utf16().count() >= 260) {
+                    return no("long path");
+                }
                 let Some(folder) = bin_folder(&root, &sid) else { return no("no bin folder") };
                 let Some(limit) = bin_limit(&root) else { return no("bin settings") };
                 bin = Some((folder, limit));
@@ -524,10 +528,10 @@ fn perform(job: &Job, plan: &Plan, monitor: fastops::Monitor<'_>) -> (bool, Outc
                     Recycled { original: plain(&from).to_string_lossy().into_owned(), from, size }
                 })
                 .collect();
-            let cancelled = fastops::recycle(bin, &items, filetime_now(), threads, monitor);
+            let out = fastops::recycle(bin, &items, filetime_now(), threads, monitor);
             notify(&plain(&job.base));
             notify_bin();
-            (cancelled, Outcome::default())
+            (out.cancelled, out)
         }
         (None, None) => {
             let cancelled = fastops::delete(plan, threads, monitor);

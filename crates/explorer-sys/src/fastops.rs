@@ -263,6 +263,8 @@ pub struct Outcome {
     pub files_left: Vec<(PathBuf, PathBuf)>,
     /// Folders that could not be made at the destination: (source, the folder to put it in).
     pub dirs_left: Vec<(PathBuf, PathBuf)>,
+    /// What went wrong, for tests and logs. Also there when a second try helped.
+    pub errors: Vec<String>,
 }
 
 /// Copies everything in `plan` into `dest`. Never writes over a file that is there.
@@ -376,9 +378,12 @@ pub struct Recycled {
 /// Moves `items` into `bin`, this user's Recycle Bin folder on the same drive: each gets its
 /// record first and is then renamed, so at no moment is an item in the bin that can't be
 /// restored. One that can't be renamed (in use, no access) stays where it is.
-/// `deleted`: 100 ns steps since 1601. Returns whether it was cancelled.
-pub fn recycle(bin: &Path, items: &[Recycled], deleted: u64, threads: usize, monitor: Monitor<'_>) -> bool {
+/// `deleted`: 100 ns steps since 1601.
+pub fn recycle(bin: &Path, items: &[Recycled], deleted: u64, threads: usize, monitor: Monitor<'_>) -> Outcome {
     let gate = Gate::new();
+    let errors = Mutex::new(Vec::new());
+    // Shared by all items: something that stays in use must not cost a wait for each of them.
+    let waits = AtomicUsize::new(0);
     let handled = AtomicU64::new(0);
     let bytes_total = items.iter().map(|i| i.size).sum();
     let status = || Status {
@@ -391,15 +396,37 @@ pub fn recycle(bin: &Path, items: &[Recycled], deleted: u64, threads: usize, mon
     run(items.len(), threads, &gate, &status, monitor, &|i| {
         let item = &items[i];
         for attempt in 0..20u64 {
-            match recycle_one(bin, item, deleted, mix(seed.wrapping_add(i as u64 * 1024 + attempt))) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                _ => break,
+            let Err(e) = recycle_one(bin, item, deleted, mix(seed.wrapping_add(i as u64 * 1024 + attempt))) else {
+                break;
+            };
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                continue;
             }
+            errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", item.original));
+            // A virus scanner or the search index may be reading a new file for a moment, which
+            // keeps the folder it is in from being renamed.
+            if !is_in_use(&e) || waits.fetch_add(1, Ordering::Relaxed) >= MAX_WAITS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
         gate.add_bytes(item.size);
         handled.fetch_add(1, Ordering::Relaxed);
     });
-    gate.is_cancelled()
+    Outcome {
+        cancelled: gate.is_cancelled(),
+        errors: errors.into_inner().unwrap_or_else(|e| e.into_inner()),
+        ..Default::default()
+    }
+}
+
+/// How often one operation waits 50 ms for something in use.
+const MAX_WAITS: usize = 10;
+
+/// "Access is denied" and "used by another process": what renaming a folder says while a file in
+/// it is open.
+fn is_in_use(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
 }
 
 /// Spreads a counter over all 64 bits (SplitMix64's finalizer).
@@ -686,7 +713,7 @@ mod tests {
         fs::create_dir(&bin).unwrap();
         let before = tree(&t.0.join("src"));
         let items = [recycled(&t, "src/pkg"), recycled(&t, "src/loose.txt")];
-        assert!(!recycle(&bin, &items, 133_000_000_000_000_000, 2, &mut |_| Flow::Go));
+        assert_eq!(recycle(&bin, &items, 133_000_000_000_000_000, 2, &mut |_| Flow::Go), Outcome::default());
         assert!(!items[0].from.exists() && !items[1].from.exists());
         let mut back = 0;
         for e in fs::read_dir(&bin).unwrap() {
@@ -709,7 +736,7 @@ mod tests {
         let locked = t.put("src/locked.db", "in use");
         let bin = t.0.join("bin");
         fs::create_dir(&bin).unwrap();
-        recycle(&bin, &[recycled(&t, "src/locked.db")], 1, 2, &mut |_| Flow::Go);
+        assert_eq!(recycle(&bin, &[recycled(&t, "src/locked.db")], 1, 2, &mut |_| Flow::Go).errors.len(), 1);
         assert_eq!(fs::read_to_string(locked).unwrap(), "in use");
         assert_eq!(fs::read_dir(&bin).unwrap().count(), 0);
     }
