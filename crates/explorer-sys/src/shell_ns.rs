@@ -200,11 +200,47 @@ pub fn display_name(path: &Path) -> Option<String> {
     name(&item(path).ok()?, SIGDN_NORMALDISPLAY)
 }
 
-fn entry_of(child: &IShellItem) -> Option<Entry> {
+/// Whether the shell can show the file `path` like a folder (a zip file, and other archives where
+/// this Windows knows them).
+pub fn browses(path: &Path) -> bool {
+    item(path).is_ok_and(|i| unsafe { i.GetAttributes(SFGAO_FOLDER) }.is_ok_and(|a| a.contains(SFGAO_FOLDER)))
+}
+
+/// Whether double-clicking a file with extension `ext` ("zip") shows it in Windows' own Explorer,
+/// rather than in an app such as 7-Zip that the user chose for it.
+pub fn opens_in_explorer(ext: &str) -> bool {
+    use windows::Win32::UI::Shell::{
+        ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW,
+    };
+    let (dot_ext, verb) = (wide(&format!(".{ext}")), wide("open"));
+    let ask = |what: ASSOCSTR| {
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        // SAFETY: NUL-terminated names; the buffer's length is passed.
+        let r = unsafe {
+            AssocQueryStringW(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                what,
+                PCWSTR(dot_ext.as_ptr()),
+                PCWSTR(verb.as_ptr()),
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &mut len,
+            )
+        };
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        if r.is_ok() { String::from_utf16_lossy(&buf[..end]).to_lowercase() } else { String::new() }
+    };
+    ask(ASSOCSTR_EXECUTABLE).ends_with(r"\explorer.exe")
+        || matches!(ask(ASSOCSTR_PROGID).as_str(), "compressedfolder" | "archivefolder")
+}
+
+/// `in_archive`: the item is in a zip file, so whatever path it has is not one on disk.
+fn entry_of(child: &IShellItem, in_archive: bool) -> Option<Entry> {
     let mask = SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM | SFGAO_HIDDEN;
     let a = unsafe { child.GetAttributes(mask) }.unwrap_or_default();
     let display = name(child, SIGDN_NORMALDISPLAY)?;
-    let fs = a.contains(SFGAO_FILESYSTEM).then(|| name(child, SIGDN_FILESYSPATH)).flatten();
+    let on_disk = a.contains(SFGAO_FILESYSTEM) && !in_archive;
+    let fs = on_disk.then(|| name(child, SIGDN_FILESYSPATH)).flatten();
     let full = match fs {
         Some(p) => PathBuf::from(p),
         None => shell_path(&name(child, SIGDN_DESKTOPABSOLUTEPARSING)?),
@@ -296,6 +332,7 @@ pub fn free_space(path: &Path) -> Option<u64> {
 /// The children of the shell folder `path` (an app path or a parsing name), in batches.
 pub fn list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Entry>)) -> io::Result<()> {
     let folder = item(path)?;
+    let in_archive = explorer_core::archive_of(path).is_some_and(|a| a.is_file());
     let items: IEnumShellItems = unsafe { folder.BindToHandler(None, &BHID_EnumItems) }.map_err(to_io)?;
     let mut buf: [Option<IShellItem>; 64] = std::array::from_fn(|_| None);
     while !cancel.load(Ordering::Relaxed) {
@@ -309,7 +346,7 @@ pub fn list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Entry>)) 
             .take(n as usize)
             .filter_map(Option::take)
             .filter_map(|c| {
-                let e = entry_of(&c)?;
+                let e = entry_of(&c, in_archive)?;
                 // Folders are entered next: keep their ID lists (see `FOLDER_IDS`).
                 if e.is_dir
                     && e.name.starts_with(explorer_core::SHELL)
@@ -329,11 +366,13 @@ pub fn list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Entry>)) 
 
 /// Runs the item's default verb, as a double-click in Explorer (a Control Panel applet, a
 /// photo on a phone, which the shell copies to a temporary file first).
-pub fn open(hwnd: isize, path: &Path) -> io::Result<()> {
+pub fn run(hwnd: isize, path: &Path, verb: Option<&str>) -> io::Result<()> {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let id = pidl(path)?;
+    let verb = verb.map(wide);
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.lpVerb = verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_INVOKEIDLIST;
     info.hwnd = hwnd as _;
@@ -365,7 +404,7 @@ fn file_operation(hwnd: isize, queue: impl FnOnce(&IFileOperation) -> windows::c
 }
 
 /// Shell items for `paths` (files on disk or `::shell\…` items), as one array.
-fn item_array(paths: &[PathBuf]) -> io::Result<IShellItemArray> {
+pub(crate) fn item_array(paths: &[PathBuf]) -> io::Result<IShellItemArray> {
     let pidls = paths.iter().map(|p| pidl(p)).collect::<io::Result<Vec<_>>>()?;
     let ptrs: Vec<*const ITEMIDLIST> = pidls.iter().map(Pidl::as_ptr).collect();
     unsafe { SHCreateShellItemArrayFromIDLists(&ptrs) }.map_err(to_io)
@@ -376,7 +415,7 @@ fn item_array(paths: &[PathBuf]) -> io::Result<IShellItemArray> {
 /// between a phone and the disk, where the folder's own Paste verb does nothing. Blocks
 /// while the shell copies; call from a worker thread. `Ok(false)`: cancelled or nothing to
 /// paste.
-pub fn paste(hwnd: isize, dest: &Path) -> io::Result<bool> {
+pub fn paste(hwnd: isize, dest: &Path, made: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<bool> {
     use windows::Win32::System::Ole::{OleGetClipboard, OleInitialize};
     // OleGetClipboard needs OLE on this thread, not just COM.
     let _ = unsafe { OleInitialize(None) };
@@ -392,9 +431,43 @@ pub fn paste(hwnd: isize, dest: &Path) -> io::Result<bool> {
             (items, crate::windows::clipboard_is_cut())
         }
     };
-    file_operation(hwnd, |op| unsafe {
-        if cut { op.MoveItems(&items, &target) } else { op.CopyItems(&items, &target) }
-    })
+    if cut {
+        return file_operation(hwnd, |op| unsafe { op.MoveItems(&items, &target) });
+    }
+    copy_items(hwnd, &items, &target, dest, made)
+}
+
+/// Copies `items` into `target`, the folder `dest`, and adds (item, copy) to `made` for each that is
+/// new there under its own name.
+fn copy_items(
+    hwnd: isize,
+    items: &IShellItemArray,
+    target: &IShellItem,
+    dest: &Path,
+    made: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    let n = if dest.starts_with(explorer_core::SHELL) { 0 } else { unsafe { items.GetCount() }.unwrap_or(0) };
+    let new: Vec<(PathBuf, PathBuf)> = (0..n)
+        .filter_map(|i| {
+            let item = unsafe { items.GetItemAt(i) }.ok()?;
+            let leaf = name(&item, SIGDN_PARENTRELATIVEPARSING)?;
+            // A plain name only: an ID on a phone may hold anything.
+            let to = dest.join(Path::new(&leaf).file_name().filter(|f| *f == leaf.as_str())?);
+            let free = std::fs::symlink_metadata(&to).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            free.then_some((shell_path(&name(&item, SIGDN_DESKTOPABSOLUTEPARSING)?), to))
+        })
+        .collect();
+    let r = file_operation(hwnd, |op| unsafe { op.CopyItems(items, target) });
+    made.extend(new.into_iter().filter(|(_, to)| std::fs::symlink_metadata(to).is_ok()));
+    r
+}
+
+/// Copies shell items (files in an archive, on a phone) into the folder `dest`, with Windows' own
+/// progress and conflict dialogs. Blocks; call from a worker thread. `Ok(false)`: cancelled.
+pub fn copy(hwnd: isize, items: &[PathBuf], dest: &Path, made: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<bool> {
+    crate::windows::com_init();
+    let (arr, target) = (item_array(items)?, item(dest)?);
+    copy_items(hwnd, &arr, &target, dest, made)
 }
 
 /// Deletes shell items (a phone's files go for good, after the shell's own confirmation).

@@ -666,6 +666,93 @@ fn shell_namespace_lists_control_panel_and_this_pc() {
     assert!(explorer_sys::shell_menu_verbs(&cp, &[PathBuf::from(&first.name)]).is_ok());
 }
 
+#[test]
+fn a_zip_file_is_browsed_and_copied_out_of() {
+    let _g = guard("a_zip_file_is_browsed_and_copied_out_of");
+    let w = watchdog("zip as folder", 100);
+    let d = fs::canonicalize(scratch("zip")).unwrap();
+    let d = PathBuf::from(d.to_string_lossy().trim_start_matches(r"\\?\"));
+    let src = d.join("src");
+    fs::create_dir_all(src.join("Ảnh cưới").join("deep")).unwrap();
+    fs::write(src.join("read me.txt"), "hello").unwrap();
+    fs::write(src.join("Ảnh cưới").join("một.txt"), "một hai ba").unwrap();
+    fs::write(src.join("Ảnh cưới").join("deep").join("x.bin"), [7u8; 5000]).unwrap();
+    let zip = d.join("a b.zip");
+    let script = format!("Compress-Archive -Path '{}\\*' -DestinationPath '{}'", src.display(), zip.display());
+    let st = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().unwrap();
+    assert!(st.success());
+    let before = fs::read(&zip).unwrap();
+
+    for ext in ["zip", "7z", "rar", "tar"] {
+        println!(".{ext} opens in Explorer: {}", explorer_sys::opens_in_explorer(ext));
+    }
+    assert!(explorer_sys::opens_in_explorer("zip"));
+    assert!(!explorer_sys::opens_in_explorer("txt"));
+    assert!(explorer_sys::shell_browses(&zip));
+    assert!(!explorer_sys::shell_browses(&src.join("read me.txt")));
+
+    let list = |p: &Path| {
+        let mut out = Vec::new();
+        explorer_sys::shell_list(p, &AtomicBool::new(false), &mut |b| out.extend(b)).unwrap();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    };
+    let place = explorer_core::shell_path(&zip.to_string_lossy());
+    let top = list(&place);
+    println!("{top:?}");
+    let named = |list: &[Entry], n: &str| {
+        let want = format!("\\{n}");
+        list.iter().find(|e| e.name.ends_with(&want)).cloned().unwrap_or_else(|| panic!("{n} not in {list:?}"))
+    };
+    assert_eq!(top.len(), 2);
+    let (file, folder) = (named(&top, "read me.txt"), named(&top, "Ảnh cưới"));
+    assert!(!file.is_dir && file.size == 5 && file.modified > 0, "{file:?}");
+    assert!(folder.is_dir, "{folder:?}");
+    // Every level is a place in the archive, with the way up leading out of it.
+    for e in &top {
+        assert_eq!(explorer_core::archive_of(Path::new(&e.name)), Some(zip.clone()));
+        assert_eq!(explorer_core::parent_path(Path::new(&e.name)), Some(place.clone()));
+    }
+    let inside = list(Path::new(&folder.name));
+    assert!(named(&inside, "deep").is_dir && named(&inside, "một.txt").size > 0, "{inside:?}");
+    // Reached by typing its path, without having been listed.
+    let typed = explorer_core::archive_path(&zip.join("Ảnh cưới").join("deep"), |p| p.is_file()).unwrap();
+    assert_eq!(named(&list(&typed), "x.bin").size, 5000);
+
+    let out = d.join("out");
+    fs::create_dir(&out).unwrap();
+    let items = [PathBuf::from(&file.name), PathBuf::from(&folder.name)];
+    let mut made = Vec::new();
+    assert!(explorer_sys::shell_copy(0, &items, &out, &mut made).unwrap());
+    assert_eq!(fs::read_to_string(out.join("read me.txt")).unwrap(), "hello");
+    assert_eq!(fs::read_to_string(out.join("Ảnh cưới").join("một.txt")).unwrap(), "một hai ba");
+    assert_eq!(fs::read(out.join("Ảnh cưới").join("deep").join("x.bin")).unwrap(), [7u8; 5000]);
+    // For Ctrl+Z: each item with its copy. A second time nothing is new, so nothing is listed.
+    let copies = [out.join("read me.txt"), out.join("Ảnh cưới")];
+    assert_eq!(made, items.iter().cloned().zip(copies).collect::<Vec<_>>());
+
+    // Items of different folders at once, as in search results: the right ones arrive.
+    let two = d.join("two");
+    fs::create_dir(&two).unwrap();
+    let deep = list(&explorer_core::shell_path(&zip.join("Ảnh cưới").join("deep").to_string_lossy()));
+    let mixed = [PathBuf::from(&file.name), PathBuf::from(named(&deep, "x.bin").name)];
+    assert!(explorer_sys::shell_copy(0, &mixed, &two, &mut Vec::new()).unwrap());
+    assert_eq!(fs::read_to_string(two.join("read me.txt")).unwrap(), "hello");
+    assert_eq!(fs::read(two.join("x.bin")).unwrap(), [7u8; 5000]);
+
+    // Windows' own menu offers nothing there that would change the archive.
+    for (dir, items) in [(&place, &items[..1]), (&place, &items[..]), (&place, &mixed[..]), (&place, &[][..])] {
+        let verbs = explorer_sys::shell_menu_verbs(dir, items).unwrap();
+        println!("menu for {items:?}: {verbs:?}");
+        assert!(items.is_empty() || verbs.iter().any(|v| v == "copy"), "{verbs:?}");
+        assert!(verbs.iter().all(|v| ["open", "explore", "copy", "extract", "properties"].contains(&v.as_str())));
+    }
+    // The archive is as it was.
+    assert_eq!(fs::read(&zip).unwrap(), before);
+    w.store(true, Ordering::Relaxed);
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The Wi-Fi Direct group goes through WinRT on its own thread. The CI runner has no Wi-Fi
 /// adapter, so it must end in a clear failure (not hang or crash); on a PC with Wi-Fi it starts.
 #[test]

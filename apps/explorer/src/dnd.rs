@@ -12,6 +12,7 @@ use explorer_core::RECYCLE_BIN;
 use explorer_sys::FileOp;
 
 use crate::App;
+use crate::undo::After;
 
 /// Trace for the end-to-end drag and drop test (`OXI_DND_DEBUG=1`).
 pub fn dbg_log(args: std::fmt::Arguments) {
@@ -81,7 +82,7 @@ pub fn pick_op(sources: &[PathBuf], target: &Path, mods: egui::Modifiers) -> Fil
     if target == Path::new(RECYCLE_BIN) {
         return FileOp::Recycle;
     }
-    if mods.ctrl {
+    if mods.ctrl || sources.iter().any(|p| explorer_core::archive_of(p).is_some()) {
         FileOp::Copy
     } else if mods.shift || sources.iter().all(|p| root(p) == root(target)) {
         FileOp::Move
@@ -143,6 +144,9 @@ impl App {
             }
             return;
         }
+        if self.archive_drop(&sources, &target) {
+            return;
+        }
         let op = pick_op(&sources, &target, mods);
         let dest = (op != FileOp::Recycle).then_some(target);
         self.run_op(op, sources, dest);
@@ -155,6 +159,9 @@ impl App {
             if !why.is_empty() {
                 self.status = Some(why.into());
             }
+            return;
+        }
+        if self.archive_drop(&sources, &target) {
             return;
         }
         match explorer_sys::shell_drop(self.hwnd, &sources, &target, keys) {
@@ -171,19 +178,53 @@ impl App {
                     moved = gone();
                 }
                 self.status = Some(moved_text(moved, sources.len()));
+                self.after_op(After::Lost);
             }
-            Ok(explorer_sys::DropResult::Copied) => self.status = Some(format!("Copied {} items", sources.len())),
-            Ok(explorer_sys::DropResult::Linked) => self.status = Some("Created shortcuts".into()),
+            Ok(explorer_sys::DropResult::Copied) => {
+                self.status = Some(format!("Copied {} items", sources.len()));
+                self.after_op(After::Lost);
+            }
+            Ok(explorer_sys::DropResult::Linked) => {
+                self.status = Some("Created shortcuts".into());
+                self.after_op(After::Lost);
+            }
             Ok(explorer_sys::DropResult::None) => {
                 // The shell's menu ("Move here") reports no effect even when it did the work, and a
                 // Skip or a cancelled menu leaves the files: look at the disk instead of keeping a
                 // message from an earlier action.
                 let gone = sources.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).count();
                 self.status = (gone > 0).then(|| moved_text(gone, sources.len()));
+                if gone > 0 {
+                    self.after_op(After::Lost);
+                }
             }
             Err(e) => self.status = Some(format!("Drop: {e}")),
         }
         self.refresh();
+    }
+
+    /// A drag out of an archive always copies, and nothing is dropped into one. `false`: no archive
+    /// is involved.
+    pub fn archive_drop(&mut self, sources: &[PathBuf], target: &Path) -> bool {
+        if target == Path::new(RECYCLE_BIN) || explorer_core::archive_of(target).is_some() {
+            let any = explorer_core::archive_of(target).is_some()
+                || sources.iter().any(|p| explorer_core::archive_of(p).is_some());
+            if any {
+                self.status = Some(crate::ARCHIVE_READ_ONLY.into());
+            }
+            return any;
+        }
+        if !sources.iter().any(|p| explorer_core::archive_of(p).is_some()) {
+            return false;
+        }
+        let (sources, target) = (sources.to_vec(), target.to_path_buf());
+        let desc = format!("Copied {} item(s)", sources.len());
+        self.run_shell_copy(
+            desc,
+            |after| after,
+            move |hwnd, made| explorer_sys::shell_copy(hwnd, &sources, &target, made),
+        );
+        true
     }
 
     /// End of frame: drop, leave the window, or draw what would happen.
@@ -203,7 +244,8 @@ impl App {
                 .take()
                 .or_else(|| self.tab_drop.take())
                 .or(over_split)
-                .or_else(|| over_list.then(|| self.cur.clone()));
+                .or_else(|| over_list.then(|| self.cur.clone()))
+                .filter(|t| explorer_core::archive_of(t).is_none());
             if let Some(host) = &self.drop_host {
                 host.set_target(target.as_deref());
             }
@@ -262,7 +304,10 @@ impl App {
             let outcome = explorer_sys::drag_out(self.hwnd, &paths);
             dbg_log(format_args!("drag_out returned {outcome:?}"));
             match outcome {
-                Ok(explorer_sys::DropResult::Moved) => self.status = Some(format!("Moved {} items", paths.len())),
+                Ok(explorer_sys::DropResult::Moved) => {
+                    self.status = Some(format!("Moved {} items", paths.len()));
+                    self.after_op(After::Lost);
+                }
                 Ok(_) => {}
                 Err(e) => self.status = Some(format!("Drag: {e}")),
             }
