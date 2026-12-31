@@ -1,5 +1,8 @@
-//! One look for every oxidows app, after Windows 11's own apps: Mica-grey backgrounds, the
-//! user's accent color, 4 px corners, Segoe UI at 14 px, and the same palette for light and dark.
+//! The look of the oxidows apps, after Windows 11's own apps: Mica-grey backgrounds, the user's
+//! accent color, 4 px corners, Segoe UI at 14 px, and the same palette for light and dark. Task
+//! Manager has colors of its own ([`Look::Oxi`]).
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, Style, TextStyle, Visuals, vec2};
 
@@ -36,6 +39,27 @@ impl Theme {
     }
 }
 
+/// Whose colors an app wears.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Look {
+    /// Windows 11's own apps (Explorer).
+    #[default]
+    Windows,
+    /// Content on a card that stands out from the window (Task Manager).
+    Oxi,
+}
+
+static OXI: AtomicBool = AtomicBool::new(false);
+
+/// Chooses the look of this app; call it before [`setup`].
+pub fn set_look(look: Look) {
+    OXI.store(look == Look::Oxi, Ordering::Relaxed);
+}
+
+pub fn look() -> Look {
+    if OXI.load(Ordering::Relaxed) { Look::Oxi } else { Look::Windows }
+}
+
 /// Body text size. Windows 11 uses 14 px Segoe UI; tables stay readable a little smaller.
 pub const BODY: f32 = 13.5;
 
@@ -57,6 +81,10 @@ pub struct Palette {
     /// Hover and selection fills for navigation and list items.
     pub hover: Color32,
     pub selected: Color32,
+    /// The current page in the navigation.
+    pub current: Color32,
+    /// Figures that are zero.
+    pub dim: Color32,
     pub folder: Color32,
     pub danger: Color32,
     pub success: Color32,
@@ -69,8 +97,20 @@ impl Palette {
     }
 
     pub fn get_with_transparency(dark: bool, transparent: bool) -> Self {
+        let mut p = match look() {
+            Look::Windows => Self::windows(dark),
+            Look::Oxi => Self::oxi(dark),
+        };
+        if transparent {
+            p.content = crate::mica::apply_transparency(p.content, true);
+            p.chrome = crate::mica::apply_transparency(p.chrome, true);
+        }
+        p
+    }
+
+    fn windows(dark: bool) -> Self {
         let accent = accent_color();
-        let mut p = if dark {
+        if dark {
             Palette {
                 accent: lighten(accent, 0.45),
                 on_accent: Color32::from_rgb(0, 0, 0),
@@ -81,6 +121,8 @@ impl Palette {
                 divider: Color32::from_rgb(0x33, 0x33, 0x33),
                 hover: Color32::from_rgb(0x2d, 0x2d, 0x2d),
                 selected: mix(Color32::from_rgb(0x2d, 0x2d, 0x2d), accent, 0.28),
+                current: Color32::from_rgb(0x2d, 0x2d, 0x2d),
+                dim: Color32::from_rgb(0x96, 0x96, 0x96),
                 folder: Color32::from_rgb(0xf8, 0xc8, 0x4a),
                 danger: Color32::from_rgb(0xff, 0x99, 0xa4),
                 success: Color32::from_rgb(0x6c, 0xcb, 0x5f),
@@ -97,23 +139,98 @@ impl Palette {
                 divider: Color32::from_rgb(0xe0, 0xe0, 0xe0),
                 hover: Color32::from_rgb(0xe9, 0xe9, 0xe9),
                 selected: mix(Color32::WHITE, accent, 0.22),
+                current: Color32::from_rgb(0xe9, 0xe9, 0xe9),
+                dim: Color32::from_rgb(0x75, 0x75, 0x75),
                 folder: Color32::from_rgb(0xe8, 0xa2, 0x02),
                 danger: Color32::from_rgb(0xc4, 0x2b, 0x1c),
                 success: Color32::from_rgb(0x0f, 0x7b, 0x0f),
                 warning: Color32::from_rgb(0x9d, 0x5d, 0x00),
             }
-        };
-        if transparent {
-            p.content = crate::mica::apply_transparency(p.content, true);
-            p.chrome = crate::mica::apply_transparency(p.chrome, true);
         }
-        p
+    }
+
+    /// The same accent and signal colors on surfaces further apart: the content is a card.
+    fn oxi(dark: bool) -> Self {
+        let accent = accent_color();
+        let base = Self::windows(dark);
+        if dark {
+            let content = Color32::from_rgb(0x26, 0x26, 0x27);
+            Palette {
+                content,
+                chrome: Color32::from_rgb(0x1b, 0x1b, 0x1c),
+                text: Color32::from_rgb(0xf4, 0xf4, 0xf4),
+                text_secondary: Color32::from_rgb(0xbd, 0xbd, 0xbd),
+                divider: Color32::from_rgb(0x3a, 0x3a, 0x3b),
+                hover: Color32::from_rgb(0x30, 0x30, 0x31),
+                selected: mix(content, accent, 0.32),
+                current: Color32::from_rgb(0x33, 0x33, 0x34),
+                ..base
+            }
+        } else {
+            Palette {
+                text: Color32::from_rgb(0x1b, 0x1b, 0x1b),
+                text_secondary: Color32::from_rgb(0x5c, 0x5c, 0x5c),
+                divider: Color32::from_rgb(0xe3, 0xe3, 0xe3),
+                hover: Color32::from_rgb(0xed, 0xed, 0xed),
+                selected: mix(Color32::WHITE, accent, 0.15),
+                current: Color32::from_rgb(0xe4, 0xe4, 0xe4),
+                ..base
+            }
+        }
     }
 
     /// The palette of the theme `ui` is drawn in.
     pub fn of(ui: &egui::Ui) -> Self {
         Self::get(ui.visuals().dark_mode)
     }
+}
+
+/// One color for each kind of resource, the same on every page of Task Manager.
+#[derive(Clone, Copy, Debug)]
+pub struct Resources {
+    pub cpu: Color32,
+    pub memory: Color32,
+    pub disk: Color32,
+    pub network: Color32,
+    pub gpu: Color32,
+    pub fps: Color32,
+    pub power: Color32,
+}
+
+impl Resources {
+    pub const fn get(dark: bool) -> Self {
+        if dark {
+            Self {
+                cpu: Color32::from_rgb(0x6c, 0xb0, 0xff),
+                memory: Color32::from_rgb(0xc9, 0x95, 0xf0),
+                disk: Color32::from_rgb(0x86, 0xcf, 0x63),
+                network: Color32::from_rgb(0xf2, 0xa8, 0x61),
+                gpu: Color32::from_rgb(0x4f, 0xcb, 0xba),
+                fps: Color32::from_rgb(0xf5, 0x8a, 0xb4),
+                power: Color32::from_rgb(0xe6, 0xc2, 0x5c),
+            }
+        } else {
+            Self {
+                cpu: Color32::from_rgb(0x1f, 0x6f, 0xd0),
+                memory: Color32::from_rgb(0x8a, 0x3f, 0xc0),
+                disk: Color32::from_rgb(0x3a, 0x7f, 0x1b),
+                network: Color32::from_rgb(0xb0, 0x58, 0x0c),
+                gpu: Color32::from_rgb(0x0b, 0x77, 0x6b),
+                fps: Color32::from_rgb(0xc8, 0x32, 0x6e),
+                power: Color32::from_rgb(0x82, 0x68, 0x00),
+            }
+        }
+    }
+
+    /// The colors of the theme `ui` is drawn in.
+    pub fn of(ui: &egui::Ui) -> Self {
+        Self::get(ui.visuals().dark_mode)
+    }
+}
+
+/// The semibold face, for titles and column heads.
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(fonts::SEMIBOLD.into()))
 }
 
 /// Fonts, both themes' styles and the chosen theme: the one call an app makes at start-up.
@@ -145,13 +262,12 @@ pub fn style(dark: bool) -> Style {
 pub fn style_with_transparency(dark: bool, transparent: bool) -> Style {
     let p = Palette::get_with_transparency(dark, transparent);
     let mut s = Style { visuals: visuals(&p, dark), ..Style::default() };
-    let semibold = FontFamily::Name(fonts::SEMIBOLD.into());
     s.text_styles = [
         (TextStyle::Small, FontId::proportional(11.5)),
         (TextStyle::Body, FontId::proportional(BODY)),
         (TextStyle::Button, FontId::proportional(BODY)),
         (TextStyle::Monospace, FontId::monospace(12.5)),
-        (TextStyle::Heading, FontId::new(20.0, semibold)),
+        (TextStyle::Heading, semibold(20.0)),
     ]
     .into();
     let sp = &mut s.spacing;
@@ -316,12 +432,20 @@ mod tests {
             (x.max(y) + 0.05) / (x.min(y) + 0.05)
         };
         for dark in [false, true] {
-            let p = Palette::get(dark);
-            for bg in [p.content, p.chrome, p.selected, p.hover] {
-                assert!(contrast(p.text, bg) >= 4.5, "dark={dark}");
-                assert!(contrast(p.text_secondary, bg) >= 4.5, "dark={dark}");
+            for p in [Palette::windows(dark), Palette::oxi(dark)] {
+                for bg in [p.content, p.chrome, p.selected, p.hover, p.current] {
+                    assert!(contrast(p.text, bg) >= 4.5, "dark={dark}");
+                    assert!(contrast(p.text_secondary, bg) >= 4.5, "dark={dark}");
+                }
+                assert!(contrast(p.accent, p.chrome) >= 3.0, "dark={dark}");
+                assert!(contrast(p.dim, p.content) >= 4.5, "dark={dark}");
             }
-            assert!(contrast(p.accent, p.chrome) >= 3.0, "dark={dark}");
+            // Task Manager's lines and titles, and figures on the strongest heat.
+            let (p, r) = (Palette::oxi(dark), Resources::get(dark));
+            for c in [r.cpu, r.memory, r.disk, r.network, r.gpu, r.fps, r.power] {
+                assert!(contrast(c, p.content) >= 4.5, "dark={dark} {c:?}");
+                assert!(contrast(p.text, mix(p.content, c, 0.4)) >= 4.5, "dark={dark} {c:?}");
+            }
         }
     }
 }

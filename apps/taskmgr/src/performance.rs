@@ -8,15 +8,9 @@ use taskmgr_core::{
     AdapterInfo, CpuInfo, DiskInfo, MemoryInfo, Ring, Snapshot, format_bits_per_sec, format_bytes, format_uptime,
 };
 
-use crate::graph;
+use ui_common::{Palette, Resources, theme};
 
-const CPU: Color32 = Color32::from_rgb(17, 125, 187);
-const MEM: Color32 = Color32::from_rgb(139, 18, 174);
-const DISK: Color32 = Color32::from_rgb(77, 166, 12);
-const DISK_WRITE: Color32 = Color32::from_rgb(40, 110, 8);
-const NET: Color32 = Color32::from_rgb(167, 79, 1);
-const NET_TX: Color32 = Color32::from_rgb(220, 140, 40);
-const GPU: Color32 = Color32::from_rgb(10, 140, 120);
+use crate::graph;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum CpuViewMode {
@@ -220,8 +214,8 @@ impl State {
     /// The resource entries with sparklines; in summary view they stretch to the window width.
     fn list(&mut self, ui: &mut Ui, entries: &[Entry]) {
         let spark =
-            if self.summary { Vec2::new((ui.available_width() * 0.45).max(70.0), 44.0) } else { Vec2::new(70.0, 44.0) };
-        let pal = ui_common::Palette::of(ui);
+            if self.summary { Vec2::new((ui.available_width() * 0.45).max(62.0), 44.0) } else { Vec2::new(62.0, 36.0) };
+        let pal = Palette::of(ui);
         for e in entries {
             let sel = self.selected == e.res && !self.summary;
             // Each item spans the whole column (as in Windows 11), so the full row is the click
@@ -234,20 +228,21 @@ impl State {
                     ui.horizontal(|ui| {
                         graph::area(ui, spark, e.ring, e.max, e.color, false);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&e.title).strong());
-                            ui.label(RichText::new(&e.value).small());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(&e.title).font(theme::semibold(theme::BODY)));
+                            ui.label(RichText::new(&e.value).small().color(pal.text_secondary));
                         });
                     });
                 })
                 .response
                 .interact(egui::Sense::click());
             if sel {
-                ui.painter().set(bg, egui::Shape::rect_filled(r.rect, 4.0, pal.selected));
+                ui.painter().set(bg, egui::Shape::rect_filled(r.rect, 6.0, pal.selected));
             } else {
                 let t = ui_common::motion::fade(ui.ctx(), r.id, r.hovered());
                 if t > 0.0 {
                     let fill = ui_common::motion::lerp_color(egui::Color32::TRANSPARENT, pal.hover, t);
-                    ui.painter().set(bg, egui::Shape::rect_filled(r.rect, 4.0, fill));
+                    ui.painter().set(bg, egui::Shape::rect_filled(r.rect, 6.0, fill));
                 }
             }
             let r = r.on_hover_text(format!("{}\n{}", e.title, e.value));
@@ -267,6 +262,7 @@ impl State {
     }
 
     pub fn show(&mut self, ui: &mut Ui, snap: &Snapshot) {
+        let colors = Resources::of(ui);
         let s = &snap.system;
         let h = &snap.history;
         let net_max = |rx: &Ring, tx: &Ring| rx.max().max(tx.max()).max(1024.0);
@@ -282,7 +278,7 @@ impl State {
                 },
                 ring: &h.cpu,
                 max: 100.0,
-                color: CPU,
+                color: colors.cpu,
             },
             Entry {
                 res: Res::Memory,
@@ -295,7 +291,7 @@ impl State {
                 ),
                 ring: &h.mem_pct,
                 max: 100.0,
-                color: MEM,
+                color: colors.memory,
             },
         ];
         if s.disks.is_empty() {
@@ -310,7 +306,7 @@ impl State {
                 },
                 ring,
                 max,
-                color: DISK,
+                color: colors.disk,
             });
         }
         for (i, d) in s.disks.iter().enumerate() {
@@ -321,7 +317,7 @@ impl State {
                     value: format!("{:.0}%", d.active_pct),
                     ring,
                     max: 100.0,
-                    color: DISK,
+                    color: colors.disk,
                 });
             }
         }
@@ -332,7 +328,7 @@ impl State {
                 value: format!("S: {}  R: {}", format_bits_per_sec(s.net_tx_bps), format_bits_per_sec(s.net_rx_bps)),
                 ring: &h.net_rx_bps,
                 max: net_max(&h.net_rx_bps, &h.net_tx_bps),
-                color: NET,
+                color: colors.network,
             });
         }
         for (i, a) in s.adapters.iter().enumerate() {
@@ -343,7 +339,7 @@ impl State {
                     value: format!("S: {}  R: {}", format_bits_per_sec(a.tx_bps), format_bits_per_sec(a.rx_bps)),
                     ring: rx,
                     max: net_max(rx, tx),
-                    color: NET,
+                    color: colors.network,
                 });
             }
         }
@@ -354,7 +350,7 @@ impl State {
                 value: s.gpu_pct.map_or("n/a".to_string(), |g| format!("{g:.0}%")),
                 ring: &h.gpu_pct,
                 max: 100.0,
-                color: GPU,
+                color: colors.gpu,
             });
         }
         let gpu_titles = taskmgr_core::gpu_titles(&s.gpus);
@@ -370,47 +366,63 @@ impl State {
                     },
                     ring,
                     max: 100.0,
-                    color: GPU,
+                    color: colors.gpu,
                 });
             }
         }
         let (value, ring, max) = self.fps.entry(snap);
-        entries.push(Entry { res: Res::Fps, title: "FPS".into(), value, ring, max, color: crate::fps::COLOR });
-        if !entries.iter().any(|e| e.res == self.selected) {
+        entries.push(Entry { res: Res::Fps, title: "FPS".into(), value, ring, max, color: colors.fps });
+        // The first readings do not have every device yet; the one asked for may still come.
+        if snap.history.cpu.len() > 3 && !entries.iter().any(|e| e.res == self.selected) {
             self.selected = Res::Cpu;
         }
 
         self.update_gpu_history(snap);
+        // The card around the page is their background.
+        let plain = egui::Frame::new();
         if self.summary {
-            egui::CentralPanel::default().show(ui, |ui| {
+            egui::CentralPanel::default().frame(plain).show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.list(ui, &entries));
             });
             return;
         }
         if self.graph_summary {
-            egui::CentralPanel::default().show(ui, |ui| {
+            egui::CentralPanel::default().frame(plain).show(ui, |ui| {
                 let avail_h = ui.available_height();
                 egui::ScrollArea::vertical().show(ui, |ui| self.detail(ui, snap, avail_h, true));
             });
             return;
         }
-        egui::Panel::left("perf-list").exact_size(250.0).resizable(false).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.list(ui, &entries));
-        });
+        let narrow = ui.available_width() < 600.0;
+        let list = plain.inner_margin(egui::Margin { left: 0, right: 8, top: 4, bottom: 0 });
+        egui::Panel::left("perf-list")
+            .exact_size(if narrow { 196.0 } else { 236.0 })
+            .resizable(false)
+            .frame(list)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.list(ui, &entries));
+            });
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            let avail_h = ui.available_height();
-            egui::ScrollArea::vertical().show(ui, |ui| self.detail(ui, snap, avail_h, false));
-        });
+        egui::CentralPanel::default().frame(plain.inner_margin(egui::Margin { left: 14, ..Default::default() })).show(
+            ui,
+            |ui| {
+                let avail_h = ui.available_height();
+                egui::ScrollArea::vertical().show(ui, |ui| self.detail(ui, snap, avail_h, false));
+            },
+        );
     }
 
     fn detail(&mut self, ui: &mut Ui, snap: &Snapshot, avail_h: f32, graph_only: bool) {
+        let colors = Resources::of(ui);
+        let ink = ui.visuals().text_color();
         let s = &snap.system;
         let h = &snap.history;
         let net_max = |rx: &Ring, tx: &Ring| rx.max().max(tx.max()).max(1024.0);
         let disk_max = h.disk_bps.max().max(1024.0 * 1024.0);
         {
+            // The scroll bar has its own room at the right.
             let w = ui.available_width() - 8.0;
+            ui.set_max_width(w);
             let big = if graph_only {
                 Vec2::new(w, (avail_h - 40.0).max(180.0))
             } else {
@@ -431,14 +443,14 @@ impl State {
                         })
                         .clone();
                     let total_str = format_bytes(s.mem_total as f64);
-                    header(ui, "Memory", &total_str);
+                    header(ui, "Memory", &total_str, colors.memory);
                     ui.label(RichText::new("Memory usage over 60 seconds").small().weak());
                     let g = graph::area_labeled(
                         ui,
                         big,
                         &h.mem_pct,
                         100.0,
-                        MEM,
+                        colors.memory,
                         true,
                         Some(graph::AxisLabels::with_top("Memory usage", &total_str)),
                     );
@@ -500,7 +512,7 @@ impl State {
                                     .clone()
                             })
                             .unwrap_or_default();
-                        header(ui, &disk_title(&d.name), &info.model);
+                        header(ui, &disk_title(&d.name), &info.model, colors.disk);
                         ui.label(RichText::new("Active time over 60 seconds").small().weak());
                         let mut items = vec![
                             ("Active time", format!("{:.0}%", d.active_pct)),
@@ -555,7 +567,7 @@ impl State {
                                 Vec2::new(big.x, big.y * 0.6),
                                 ring,
                                 100.0,
-                                DISK,
+                                colors.disk,
                                 true,
                                 Some(graph::AxisLabels::with_top("% Active time", "100%")),
                             );
@@ -572,7 +584,7 @@ impl State {
                             let g = graph::multi_labeled(
                                 ui,
                                 Vec2::new(big.x, big.y * 0.4),
-                                &[(r, DISK), (w, DISK_WRITE)],
+                                &[(r, colors.disk), (w, theme::mix(colors.disk, ink, 0.45))],
                                 max,
                                 Some(graph::AxisLabels::with_top("Disk transfer rate", &max_str)),
                             );
@@ -588,7 +600,7 @@ impl State {
                         stats(ui, &items)
                     }
                     None => {
-                        header(ui, "Disk", "");
+                        header(ui, "Disk", "", colors.disk);
                         let copy_text = format!(
                             "Active time: {}\nRead speed: {}/s\nWrite speed: {}/s",
                             s.disk_active_pct.map_or("n/a".into(), |p| format!("{p:.0}%")),
@@ -600,7 +612,7 @@ impl State {
                             big,
                             &h.disk_bps,
                             disk_max,
-                            DISK,
+                            colors.disk,
                             true,
                             Some(graph::AxisLabels::PERCENT),
                         );
@@ -649,7 +661,7 @@ impl State {
                             Some((&h.net_rx_bps, &h.net_tx_bps)),
                         ),
                     };
-                    header(ui, &name, &desc);
+                    header(ui, &name, &desc, colors.network);
                     let mut items = vec![
                         ("Send", format_bits_per_sec(tx)),
                         ("Receive", format_bits_per_sec(rx)),
@@ -692,7 +704,7 @@ impl State {
                         let g = graph::multi_labeled(
                             ui,
                             big,
-                            &[(r, NET), (t, NET_TX)],
+                            &[(r, colors.network), (t, theme::mix(colors.network, ink, 0.45))],
                             max,
                             Some(graph::AxisLabels::with_top("Throughput", &max_str)),
                         );
@@ -713,7 +725,7 @@ impl State {
                         Some(_) => taskmgr_core::gpu_titles(&s.gpus)[i].clone(),
                         None => "GPU".into(),
                     };
-                    header(ui, &title, one.map_or("", |g| g.name.as_str()));
+                    header(ui, &title, one.map_or("", |g| g.name.as_str()), colors.gpu);
                     let of_total = |used: Option<u64>, total: u64| match (used, total) {
                         (Some(u), t) if t > 0 => format!("{} / {}", format_bytes(u as f64), format_bytes(t as f64)),
                         (u, _) => opt_bytes(u),
@@ -807,7 +819,7 @@ impl State {
                                         Vec2::new(col_w, cell_h),
                                         &ring,
                                         100.0,
-                                        GPU,
+                                        colors.gpu,
                                         true,
                                         Some(graph::AxisLabels::PERCENT),
                                     );
@@ -834,7 +846,7 @@ impl State {
                         Vec2::new(w, if graph_only { 110.0 } else { 80.0 }),
                         &ded_ring,
                         ded_max,
-                        GPU,
+                        colors.gpu,
                         true,
                         Some(graph::AxisLabels::with_top("", &ded_total_str)),
                     );
@@ -853,7 +865,7 @@ impl State {
                         Vec2::new(w, if graph_only { 110.0 } else { 80.0 }),
                         &shared_ring,
                         shared_max,
-                        GPU,
+                        colors.gpu,
                         true,
                         Some(graph::AxisLabels::with_top("", &shared_total_str)),
                     );
@@ -873,7 +885,7 @@ impl State {
                 return;
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Copy").on_hover_text("Copy these figures as text").clicked() {
                     ui.ctx().copy_text(summary);
                 }
@@ -892,6 +904,7 @@ impl State {
     }
 
     fn cpu_view(&mut self, ui: &mut Ui, snap: &Snapshot, w: f32, big: Vec2) -> String {
+        let color = Resources::of(ui).cpu;
         let s = &snap.system;
         let h = &snap.history;
         let c = &self.cpu;
@@ -916,9 +929,7 @@ impl State {
         ];
         let summary_text = items.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n");
 
-        ui.horizontal(|ui| {
-            header(ui, "CPU", &self.cpu.name);
-        });
+        header(ui, "CPU", &self.cpu.name, color);
         ui.label(RichText::new("% Utilization over 60 seconds (right-click the graph to change it)").small().weak());
 
         let is_numa = self.cpu_view == CpuViewMode::NumaNodes;
@@ -962,7 +973,7 @@ impl State {
                             }
                         }
                     }
-                    let g = graph::area(ui, cell, &node_ring, 100.0, CPU, false);
+                    let g = graph::area(ui, cell, &node_ring, 100.0, color, false);
                     graph::hover(ui, &g, &title, &[("Utilization", &node_ring)], pct_text);
                     if g.double_clicked() {
                         self.graph_summary = !self.graph_summary;
@@ -985,7 +996,7 @@ impl State {
                     let title = format!("CPU {i}");
                     match h.cores_kernel.get(i).filter(|_| self.kernel) {
                         Some(k) => {
-                            let g = graph::with_kernel(ui, cell, ring, k, CPU, false);
+                            let g = graph::with_kernel(ui, cell, ring, k, color, false);
                             graph::hover(ui, &g, &title, &[("Utilization", ring), ("Kernel", k)], pct_text);
                             if g.double_clicked() {
                                 self.graph_summary = !self.graph_summary;
@@ -993,7 +1004,7 @@ impl State {
                             self.attach_graph_menu(ui, &g, &summary_text, true);
                         }
                         None => {
-                            let g = graph::area(ui, cell, ring, 100.0, CPU, false);
+                            let g = graph::area(ui, cell, ring, 100.0, color, false);
                             graph::hover(ui, &g, &title, &[("Utilization", ring)], pct_text);
                             if g.double_clicked() {
                                 self.graph_summary = !self.graph_summary;
@@ -1007,15 +1018,22 @@ impl State {
                 }
             });
         } else if self.kernel {
-            let g =
-                graph::with_kernel_labeled(ui, big, &h.cpu, &h.cpu_kernel, CPU, true, Some(graph::AxisLabels::PERCENT));
+            let g = graph::with_kernel_labeled(
+                ui,
+                big,
+                &h.cpu,
+                &h.cpu_kernel,
+                color,
+                true,
+                Some(graph::AxisLabels::PERCENT),
+            );
             graph::hover(ui, &g, "", &[("Utilization", &h.cpu), ("Kernel", &h.cpu_kernel)], pct_text);
             if g.double_clicked() {
                 self.graph_summary = !self.graph_summary;
             }
             self.attach_graph_menu(ui, &g, &summary_text, true);
         } else {
-            let g = graph::area_labeled(ui, big, &h.cpu, 100.0, CPU, true, Some(graph::AxisLabels::PERCENT));
+            let g = graph::area_labeled(ui, big, &h.cpu, 100.0, color, true, Some(graph::AxisLabels::PERCENT));
             graph::hover(ui, &g, "", &[("Utilization", &h.cpu)], pct_text);
             if g.double_clicked() {
                 self.graph_summary = !self.graph_summary;
@@ -1042,13 +1060,13 @@ fn bits_per_sec(v: f32) -> String {
     format_bits_per_sec(v as f64)
 }
 
-pub fn header(ui: &mut Ui, title: &str, right: &str) {
+/// The name of a resource in its colour, and what it is beside it.
+pub fn header(ui: &mut Ui, title: &str, what: &str, color: Color32) {
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.heading(title);
-        if !right.is_empty() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(right).weak());
-            });
+        ui.label(RichText::new(title).heading().color(color));
+        if !what.is_empty() {
+            ui.add(egui::Label::new(RichText::new(what).weak()).truncate());
         }
     });
 }
@@ -1063,23 +1081,23 @@ fn composition(ui: &mut Ui, snap: &Snapshot) {
     let used = s.mem_used as f32 / total;
     let cached = s.mem_cached.unwrap_or(0) as f32 / total;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), egui::Sense::hover());
+    let color = Resources::of(ui).memory;
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
     let w = rect.width();
     let used_r = egui::Rect::from_min_size(rect.min, Vec2::new(w * used, rect.height()));
-    p.rect_filled(used_r, 0.0, MEM.gamma_multiply(0.6));
+    p.rect_filled(used_r, 0.0, color.gamma_multiply(0.6));
     if let Some(comp) = s.mem_compressed {
         let comp_w = (w * (comp as f32 / total)).min(used_r.width());
         let comp_r = egui::Rect::from_min_size(
             egui::Pos2::new(used_r.right() - comp_w, used_r.top()),
             Vec2::new(comp_w, rect.height()),
         );
-        p.rect_filled(comp_r, 0.0, MEM.gamma_multiply(0.85));
+        p.rect_filled(comp_r, 0.0, color.gamma_multiply(0.85));
     }
     let cached_w = (w * cached).min(w - used_r.width());
     let cached_r = egui::Rect::from_min_size(used_r.right_top(), Vec2::new(cached_w, rect.height()));
-    p.rect_filled(cached_r, 0.0, MEM.gamma_multiply(0.25));
-    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, MEM), egui::StrokeKind::Inside);
+    p.rect_filled(cached_r, 0.0, color.gamma_multiply(0.25));
+    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
     let comp_str = s.mem_compressed.map_or(String::new(), |c| format!(" (Compressed {})", format_bytes(c as f64)));
     resp.on_hover_text(format!(
         "In use {}{} · Cached {} · Free {}",
@@ -1090,42 +1108,56 @@ fn composition(ui: &mut Ui, snap: &Snapshot) {
     ));
 }
 
-/// Figures grid; returns them as text for Copy.
+/// The figures under a graph: the first six large, the rest as a list below a line. Returns them
+/// as text for Copy.
 pub fn stats(ui: &mut Ui, items: &[(&str, String)]) -> String {
-    ui.add_space(8.0);
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-
-    if items.is_empty() {
-        return String::new();
+    ui.add_space(10.0);
+    let p = Palette::of(ui);
+    let width = ui.available_width();
+    let gap = if width < 400.0 { 12.0 } else { 24.0 };
+    let cell = |n: usize| (width - gap * (n - 1) as f32) / n as f32;
+    let font = |i: usize| if i < 2 { theme::semibold(18.0) } else { egui::FontId::proportional(15.0) };
+    let long = |ui: &Ui, i: usize| ui.painter().layout_no_wrap(items[i].1.clone(), font(i), p.text).size().x.max(100.0);
+    // An address (IPv6) would leave room for one column only: from there on it is all a list.
+    let first = (0..items.len().min(6)).take_while(|i| long(ui, *i) <= 200.0).count();
+    let widest = (0..first).map(|i| long(ui, i)).fold(0.0, f32::max);
+    let n = if cell(3) >= widest { 3 } else { 1 + usize::from(cell(2) >= widest) };
+    let (main, more) = items.split_at(first);
+    in_columns(ui, main, n, gap, |ui, i, (name, value)| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.label(RichText::new(*name).small().color(p.text_secondary));
+        ui.label(RichText::new(value).font(font(i)));
+        ui.add_space(6.0);
+    });
+    if !main.is_empty() && !more.is_empty() {
+        ui.separator();
     }
-
-    let primary_count = if items.len() > 2 { 2 } else { 1 };
-    let (primary, params) = items.split_at(primary_count.min(items.len()));
-
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_min_width(140.0);
-            for (k, v) in primary {
-                ui.label(RichText::new(*k).small().weak());
-                ui.label(RichText::new(v).size(24.0));
-                ui.add_space(4.0);
-            }
-        });
-        ui.add_space(16.0);
-        egui::Grid::new("stats_params").min_col_width(120.0).spacing([20.0, 6.0]).show(ui, |ui| {
-            for (i, (k, v)) in params.iter().enumerate() {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(*k).small().weak());
-                    ui.label(RichText::new(v).size(15.0));
-                });
-                if (i + 1) % 2 == 0 {
-                    ui.end_row();
-                }
-            }
+    in_columns(ui, more, if cell(2) >= 200.0 { 2 } else { 1 }, gap, |ui, _, (name, value)| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(*name).color(p.text_secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(value).wrap());
+            });
         });
     });
-
     items.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+}
+
+/// `items` in rows of `n` equally wide cells.
+fn in_columns<T>(ui: &mut Ui, items: &[T], n: usize, gap: f32, cell: impl Fn(&mut Ui, usize, &T)) {
+    let w = (ui.available_width() - gap * (n - 1) as f32) / n as f32;
+    for (row, items) in items.chunks(n).enumerate() {
+        ui.horizontal_top(|ui| {
+            let inside = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, gap);
+            for (i, item) in items.iter().enumerate() {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.x = inside;
+                    ui.set_width(w);
+                    cell(ui, row * n + i, item);
+                });
+            }
+        });
+    }
 }
 
 /// PDH names a disk `0 C: D:`; Task Manager shows `Disk 0 (C: D:)`, or `Disk 0` with no volumes.

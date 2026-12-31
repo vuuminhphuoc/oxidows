@@ -2,12 +2,13 @@
 //! slow service never freezes the window.
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{Service, ServiceState, Snapshot};
 use taskmgr_sys::ServiceAction;
-use ui_common::{SORT_HEADER_HEIGHT, SortBy, cmp_text, sort_header};
+use ui_common::{SortBy, cmp_text};
 
 use crate::Status;
+use crate::commands::Commands;
+use crate::table::{self, Width};
 
 /// The columns, in order; any of them sorts the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,31 +76,26 @@ impl State {
         self.selected = None;
     }
 
-    pub fn commands(&mut self, ui: &mut Ui, snap: &Snapshot) {
-        if ui_common::command_button(ui, ui_common::Icon::Services, "Open Services", true, "").clicked()
-            && let Err(e) = taskmgr_sys::open_services_console()
-        {
-            self.status.set(format!("Could not open Services: {e}"));
-        }
-        ui_common::command_separator(ui);
+    pub fn commands(&mut self, c: &mut Commands<'_>, snap: &Snapshot) {
         let services = snap.services.as_deref();
         let sel = self.selected.as_ref().and_then(|n| services?.iter().find(|s| &s.name == n));
         let stopped = sel.is_some_and(|s| s.state == ServiceState::Stopped);
         let running = sel.is_some_and(|s| s.state == ServiceState::Running);
-        if ui_common::command_button(ui, ui_common::Icon::Refresh, "Restart", running, "").clicked()
-            && let Some(s) = sel
-        {
-            self.run(s.name.clone(), ServiceAction::Restart);
+        for (icon, name, can, action) in [
+            (ui_common::Icon::Play, "Start", stopped, ServiceAction::Start),
+            (ui_common::Icon::Stop, "Stop", running, ServiceAction::Stop),
+            (ui_common::Icon::Refresh, "Restart", running, ServiceAction::Restart),
+        ] {
+            if c.button(icon, name, can, "").clicked()
+                && let Some(s) = sel
+            {
+                self.run(s.name.clone(), action);
+            }
         }
-        if ui_common::command_button(ui, ui_common::Icon::Stop, "Stop", running, "").clicked()
-            && let Some(s) = sel
+        if c.button(ui_common::Icon::Services, "Open Services", true, "").clicked()
+            && let Err(e) = taskmgr_sys::open_services_console()
         {
-            self.run(s.name.clone(), ServiceAction::Stop);
-        }
-        if ui_common::command_button(ui, ui_common::Icon::Play, "Start", stopped, "").clicked()
-            && let Some(s) = sel
-        {
-            self.run(s.name.clone(), ServiceAction::Start);
+            self.status.set(format!("Could not open Services: {e}"));
         }
     }
 
@@ -153,37 +149,28 @@ impl State {
         }
         let mut action = None;
         let mut clicked = None;
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(200.0).clip(true))
-            .column(Column::exact(70.0))
-            .column(Column::remainder().clip(true))
-            .column(Column::exact(90.0))
-            .column(Column::initial(170.0).clip(true));
-        if let Some(i) = scroll_to {
-            table = table.scroll_to_row(i, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
+        let widths =
+            [Width::Clip(200.0), Width::Exact(56.0), Width::Fill(160.0), Width::Exact(90.0), Width::Clip(170.0)];
+        table::show(ui, "services", &widths, table::HEAD, scroll_to, |t| {
+            t.header(table::HEAD, |mut h| {
                 for c in Col::ALL {
                     h.col(|ui| {
-                        if sort_header(ui, c.title(), self.sort.arrow(c)).clicked() {
+                        let (title, right, sorted) = (c.title(), c == Col::Pid, self.sort.arrow(c));
+                        if (table::Head { title, right, sorted, ..Default::default() }).show(ui).clicked() {
                             clicked = Some(c);
                         }
                     });
                 }
             })
             .body(|body| {
-                body.rows(20.0, view.len(), |mut row| {
+                body.rows(table::ROW, view.len(), |mut row| {
                     let s = view[row.index()];
                     row.set_selected(self.selected.as_deref() == Some(s.name.as_str()));
                     row.col(|ui| {
                         ui.label(&s.name);
                     });
                     row.col(|ui| {
-                        ui.label(if s.pid == 0 { String::new() } else { s.pid.to_string() });
+                        table::right(ui, if s.pid == 0 { String::new() } else { s.pid.to_string() });
                     });
                     row.col(|ui| {
                         ui.label(&s.display_name);
@@ -198,7 +185,10 @@ impl State {
                     if resp.clicked() {
                         self.selected = Some(s.name.clone());
                     }
-                    resp.context_menu(|ui| {
+                    table::row_menu(&resp, s.name.clone(), |ui, name| {
+                        let Some(s) = services.iter().find(|s| s.name == *name) else {
+                            return ui.close();
+                        };
                         for (label, a, ok) in [
                             ("Start", ServiceAction::Start, s.state == ServiceState::Stopped),
                             ("Stop", ServiceAction::Stop, s.state == ServiceState::Running),
@@ -221,6 +211,7 @@ impl State {
                     });
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, false);
         }

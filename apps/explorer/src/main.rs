@@ -2519,7 +2519,7 @@ impl App {
         if self.split_active() {
             return self.split_keys(ui);
         }
-        if self.split.is_some() {
+        if self.split.is_some() && !self.quick {
             // Ctrl+C reaches egui as a Copy event, not a key press, also with Alt held.
             let (copy, mv) = ui.input_mut(|i| {
                 let copy =
@@ -2584,7 +2584,7 @@ impl App {
             return;
         }
         // F6, as in Explorer, moves between panes: here, to the split pane (and back).
-        if self.split.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) {
+        if self.split.is_some() && !self.quick && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) {
             self.split_switch_pane();
             return;
         }
@@ -2823,8 +2823,11 @@ impl eframe::App for App {
             self.refresh();
             self.refresh_split();
         }
-        // A press in the split pane gives it the keyboard; a press anywhere else gives it back.
-        let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+        // A press in the split pane gives it the keyboard; a press anywhere else gives it back. One
+        // on something in front of the panes (a menu, a dialog, quick look) does neither.
+        let pressed = ui
+            .input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten())
+            .filter(|p| ui.ctx().layer_id_at(*p).is_none_or(|l| l.order == egui::Order::Background));
         if let (Some(p), Some(s)) = (pressed, &mut self.split)
             && let Some(r) = s.rect
         {

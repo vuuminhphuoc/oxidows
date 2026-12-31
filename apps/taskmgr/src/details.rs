@@ -4,12 +4,15 @@
 use std::cmp::Ordering;
 
 use crate::Status;
+use crate::columns::{self, Fixed, TableColumn};
+use crate::commands::Commands;
+use crate::dialogs;
 use crate::icons::Icons;
-use crate::processes::{NET_HINT, end_task, process_menu};
+use crate::processes::{NET_HINT, process_row_menu, request_end};
+use crate::table::{self, Width};
 use egui::{RichText, Stroke, Ui, pos2};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{ProcessRow, Snapshot, format_bits_per_sec, format_bytes, priority_label};
-use ui_common::{SORT_HEADER_HEIGHT, SortBy, sort_header_drag};
+use ui_common::{Palette, SortBy};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Col {
@@ -54,8 +57,8 @@ pub enum Col {
     PackageName,
 }
 
-impl Col {
-    pub const ALL: [Col; 39] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::Name,
         Col::Pid,
         Col::Status,
@@ -96,9 +99,8 @@ impl Col {
         Col::PowerThrottling,
         Col::PackageName,
     ];
-
-    /// What a fresh install shows, as in Task Manager plus Path.
-    pub const DEFAULT: [Col; 10] = [
+    /// As in Task Manager, plus Path.
+    const DEFAULT: &[Self] = &[
         Col::Name,
         Col::Pid,
         Col::Status,
@@ -110,53 +112,9 @@ impl Col {
         Col::Priority,
         Col::Path,
     ];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::Name);
 
-    pub fn title(self) -> &'static str {
-        match self {
-            Col::Name => "Name",
-            Col::Pid => "PID",
-            Col::Status => "Status",
-            Col::User => "User name",
-            Col::Session => "Session ID",
-            Col::Cpu => "CPU",
-            Col::CpuTime => "CPU time",
-            Col::Memory => "Memory (private working set)",
-            Col::Threads => "Threads",
-            Col::Handles => "Handles",
-            Col::Priority => "Base priority",
-            Col::IoRead => "I/O read bytes",
-            Col::IoWrite => "I/O write bytes",
-            Col::Network => "Network",
-            Col::Gpu => "GPU",
-            Col::Description => "Description",
-            Col::Publisher => "Company",
-            Col::Path => "Image path name",
-            Col::CommandLine => "Command line",
-            Col::ParentPid => "Parent PID",
-            Col::WorkingSet => "Working set (memory)",
-            Col::PeakWorkingSet => "Peak working set (memory)",
-            Col::Commit => "Commit size",
-            Col::PagedPool => "Paged pool",
-            Col::NonPagedPool => "NP pool",
-            Col::PageFaults => "Page faults",
-            Col::IoReads => "I/O reads",
-            Col::IoWrites => "I/O writes",
-            Col::IoOther => "I/O other",
-            Col::IoOtherBytes => "I/O other bytes",
-            Col::GpuEngine => "GPU engine",
-            Col::Elevated => "Elevated",
-            Col::UacVirtualization => "UAC virtualization",
-            Col::Platform => "Platform",
-            Col::GdiObjects => "GDI objects",
-            Col::UserObjects => "User objects",
-            Col::Architecture => "Architecture",
-            Col::PowerThrottling => "Power throttling",
-            Col::PackageName => "Package name",
-        }
-    }
-
-    /// Short key used in the settings file.
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::Name => "name",
             Col::Pid => "pid",
@@ -200,10 +158,56 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
+    fn title(self) -> &'static str {
+        match self {
+            Col::Name => "Name",
+            Col::Pid => "PID",
+            Col::Status => "Status",
+            Col::User => "User name",
+            Col::Session => "Session ID",
+            Col::Cpu => "CPU",
+            Col::CpuTime => "CPU time",
+            Col::Memory => "Memory (private working set)",
+            Col::Threads => "Threads",
+            Col::Handles => "Handles",
+            Col::Priority => "Base priority",
+            Col::IoRead => "I/O read bytes",
+            Col::IoWrite => "I/O write bytes",
+            Col::Network => "Network",
+            Col::Gpu => "GPU",
+            Col::Description => "Description",
+            Col::Publisher => "Company",
+            Col::Path => "Image path name",
+            Col::CommandLine => "Command line",
+            Col::ParentPid => "Parent PID",
+            Col::WorkingSet => "Working set (memory)",
+            Col::PeakWorkingSet => "Peak working set (memory)",
+            Col::Commit => "Commit size",
+            Col::PagedPool => "Paged pool",
+            Col::NonPagedPool => "NP pool",
+            Col::PageFaults => "Page faults",
+            Col::IoReads => "I/O reads",
+            Col::IoWrites => "I/O writes",
+            Col::IoOther => "I/O other",
+            Col::IoOtherBytes => "I/O other bytes",
+            Col::GpuEngine => "GPU engine",
+            Col::Elevated => "Elevated",
+            Col::UacVirtualization => "UAC virtualization",
+            Col::Platform => "Platform",
+            Col::GdiObjects => "GDI objects",
+            Col::UserObjects => "User objects",
+            Col::Architecture => "Architecture",
+            Col::PowerThrottling => "Power throttling",
+            Col::PackageName => "Package name",
+        }
     }
 
+    fn right(self) -> bool {
+        self.descending_first() || matches!(self, Col::Pid | Col::ParentPid | Col::Session)
+    }
+}
+
+impl Col {
     fn header(self) -> &'static str {
         match self {
             Col::Memory => "Memory",
@@ -211,19 +215,19 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    fn width(self) -> Width {
         match self {
-            Col::Name => Column::initial(170.0).clip(true),
+            Col::Name => Width::Clip(170.0),
             Col::User | Col::Description | Col::Publisher | Col::GpuEngine | Col::UacVirtualization => {
-                Column::initial(150.0).clip(true)
+                Width::Clip(150.0)
             }
-            Col::Path | Col::CommandLine => Column::initial(260.0).clip(true),
-            Col::Memory | Col::IoRead | Col::IoWrite | Col::Network | Col::CpuTime => Column::initial(90.0),
-            Col::Priority | Col::Status => Column::initial(90.0),
-            Col::PowerThrottling => Column::initial(110.0),
-            Col::PackageName => Column::initial(180.0).clip(true),
-            Col::GdiObjects | Col::UserObjects | Col::Architecture => Column::initial(80.0),
-            _ => Column::initial(64.0),
+            Col::Path | Col::CommandLine => Width::Clip(260.0),
+            Col::Memory | Col::IoRead | Col::IoWrite | Col::Network | Col::CpuTime => Width::Grow(90.0),
+            Col::Priority | Col::Status => Width::Grow(90.0),
+            Col::PowerThrottling => Width::Grow(110.0),
+            Col::PackageName => Width::Clip(180.0),
+            Col::GdiObjects | Col::UserObjects | Col::Architecture => Width::Grow(80.0),
+            _ => Width::Grow(64.0),
         }
     }
 
@@ -304,6 +308,7 @@ impl Col {
         let dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
         let text = match self {
             Col::Name => {
+                table::tight(ui);
                 icons.show(ui, p);
                 p.name.clone()
             }
@@ -327,7 +332,7 @@ impl Col {
             Col::IoRead => format_bytes(p.io_read_bytes as f64),
             Col::IoWrite => format_bytes(p.io_write_bytes as f64),
             Col::Network if !net_on => {
-                ui.label(RichText::new("-").weak()).on_hover_text(NET_HINT);
+                table::right(ui, RichText::new("-").color(Palette::of(ui).dim)).on_hover_text(NET_HINT);
                 return;
             }
             Col::Network => format_bits_per_sec(p.net_bps),
@@ -368,7 +373,13 @@ impl Col {
             Col::PowerThrottling => dash(&p.info.power_throttling),
             Col::PackageName => dash(&p.info.package_name),
         };
-        ui.label(text);
+        if self.descending_first() {
+            table::number(ui, text, None);
+        } else if self.right() {
+            table::right(ui, text);
+        } else {
+            ui.label(text);
+        }
     }
 }
 
@@ -376,28 +387,6 @@ impl Col {
 pub fn format_cpu_time(t_100ns: u64) -> String {
     let s = t_100ns / 10_000_000;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    cols.dedup();
-    if !cols.contains(&Col::Name) {
-        cols.insert(0, Col::Name);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
-}
-
-/// Moves a column from index `from` to index `to`, shifting intervening columns.
-pub fn move_column<T>(cols: &mut Vec<T>, from: usize, to: usize) {
-    if from >= cols.len() || to >= cols.len() || from == to {
-        return;
-    }
-    let item = cols.remove(from);
-    cols.insert(to, item);
 }
 
 pub struct State {
@@ -435,6 +424,11 @@ impl State {
         }
     }
 
+    /// Whether "Select columns" is open.
+    pub fn picking(&self) -> bool {
+        self.picking
+    }
+
     /// Selects `pid` and clears the search so the row is visible.
     pub fn select(&mut self, pid: u32, snap: &Snapshot) {
         if let Some(p) = snap.processes.iter().find(|p| p.pid == pid) {
@@ -443,28 +437,19 @@ impl State {
         }
     }
 
-    pub fn commands(&mut self, ui: &mut Ui, snap: &Snapshot) {
-        if ui_common::command_button(ui, ui_common::Icon::Settings, "Select columns", true, "").clicked() {
-            self.picking = true;
-        }
+    pub fn commands(&mut self, c: &mut Commands<'_>, snap: &Snapshot) {
         let can_end = self.selected.is_some();
-        if ui_common::command_button(ui, ui_common::Icon::Close, "End task", can_end, "").clicked() {
+        if c.button(ui_common::Icon::Close, "End task", can_end, "").clicked() {
             self.end_selected(&snap.processes);
+        }
+        if c.button(ui_common::Icon::Settings, "Select columns", true, "").clicked() {
+            self.picking = true;
         }
     }
 
     pub fn end_selected(&mut self, rows: &[ProcessRow]) {
         if let Some((pid, name)) = self.selected.take() {
-            if taskmgr_core::is_critical_process(&name) {
-                self.status.open(crate::Dialog::Confirm {
-                    text: format!(
-                        "Do you want to end the system process {name}?\n\nEnding this process will cause Windows to become unusable or shut down, causing you to lose any unsaved data."
-                    ),
-                    action: crate::ConfirmAction::CriticalEndTask { pid, name },
-                });
-            } else {
-                end_task(&self.status, rows, pid, &name);
-            }
+            request_end(&self.status, rows, pid, &name);
         }
     }
 
@@ -474,9 +459,7 @@ impl State {
         let before = self.columns.clone();
         self.column_picker(ui.ctx());
 
-        if self.selected.is_some()
-            && ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && ui.ctx().memory(|m| m.focused().is_none())
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
         {
             self.end_selected(rows);
         }
@@ -502,27 +485,16 @@ impl State {
         }
         let net_on = snap.system.per_process_net;
         let cols = self.columns.clone();
-        let row_h = 20.0;
         let mut clicked = None;
-        let mut table = TableBuilder::new(ui);
-        if let Some(pid) = self.scroll_to.take()
-            && let Some(i) = view.iter().position(|p| p.pid == pid)
-        {
-            table = table.scroll_to_row(i, Some(egui::Align::Center));
-        }
-        table = table
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (i, c) in cols.iter().enumerate() {
-            table = table.column(if i + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
+        let scroll_to = self.scroll_to.take().and_then(|pid| view.iter().position(|p| p.pid == pid));
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
         let mut header_rects: Vec<(usize, egui::Rect)> = Vec::new();
-        table
-            .header(SORT_HEADER_HEIGHT, |mut h| {
+        table::show(ui, "details", &widths, table::HEAD, scroll_to, |t| {
+            t.header(table::HEAD, |mut h| {
                 for (col_idx, &c) in cols.iter().enumerate() {
                     h.col(|ui| {
-                        let resp = sort_header_drag(ui, c.header(), self.sort.arrow(c));
+                        let (title, right, sorted) = (c.header(), c.right(), self.sort.arrow(c));
+                        let resp = table::Head { title, right, sorted, drag: true, ..Default::default() }.show(ui);
                         header_rects.push((col_idx, resp.rect));
                         // Name stays first, as in Task Manager.
                         if resp.drag_started() && col_idx > 0 {
@@ -545,7 +517,7 @@ impl State {
                 }
             })
             .body(|body| {
-                body.rows(row_h, view.len(), |mut row| {
+                body.rows(table::ROW, view.len(), |mut row| {
                     let p = view[row.index()];
                     row.set_selected(self.selected.as_ref().is_some_and(|(pid, _)| *pid == p.pid));
                     for &c in &cols {
@@ -555,9 +527,10 @@ impl State {
                     if resp.clicked() {
                         self.selected = Some((p.pid, p.name.clone()));
                     }
-                    resp.context_menu(|ui| process_menu(ui, &self.status, rows, p, true, self.confirm_efficiency));
+                    process_row_menu(&resp, &self.status, rows, p, true, self.confirm_efficiency);
                 });
             });
+        });
         if let Some(k) = clicked {
             self.sort.click(k, k.descending_first());
         }
@@ -579,7 +552,7 @@ impl State {
                 if dest != from_idx
                     && let Some(x) = drop_x
                 {
-                    let p = ui_common::Palette::of(ui);
+                    let p = Palette::of(ui);
                     let header_top = header_rects.first().map_or(0.0, |r| r.1.top());
                     let header_bottom = header_rects.first().map_or(0.0, |r| r.1.bottom());
                     let painter = ui.painter();
@@ -588,7 +561,7 @@ impl State {
                 if ui.input(|i| i.pointer.any_released()) {
                     self.drag_col = None;
                     if dest != from_idx {
-                        move_column(&mut self.columns, from_idx, dest);
+                        columns::move_column(&mut self.columns, from_idx, dest);
                     }
                 }
             } else if ui.input(|i| i.pointer.any_released()) {
@@ -605,43 +578,33 @@ impl State {
         if !self.picking {
             return;
         }
-        let mut open = true;
-        egui::Window::new("Select columns").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        let done = dialogs::window(ctx, "Select columns", |ui| {
             ui.label("Choose the columns that appear in the table.");
             ui.add_space(4.0);
-            egui::Grid::new("cols").num_columns(2).show(ui, |ui| {
-                for (i, c) in Col::ALL.into_iter().enumerate() {
-                    let mut on = self.columns.contains(&c);
-                    let resp = ui.add_enabled(c != Col::Name, egui::Checkbox::new(&mut on, c.title()));
-                    if resp.changed() {
-                        if on {
-                            // Keep the order of Col::ALL.
-                            let at = self
-                                .columns
-                                .iter()
-                                .position(|x| Col::ALL.iter().position(|a| a == x) > Some(i))
-                                .unwrap_or(self.columns.len());
-                            self.columns.insert(at, c);
-                        } else {
-                            self.columns.retain(|x| *x != c);
+            egui::ScrollArea::vertical().max_height(dialogs::list_height(ctx)).show(ui, |ui| {
+                egui::Grid::new("cols").num_columns(2).show(ui, |ui| {
+                    for (i, &c) in Col::ALL.iter().enumerate() {
+                        let mut on = self.columns.contains(&c);
+                        let resp = ui.add_enabled(c != Col::Name, egui::Checkbox::new(&mut on, c.title()));
+                        if resp.changed() {
+                            columns::set_visible(&mut self.columns, c, on);
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
                         }
                     }
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
+                });
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Reset").clicked() {
                     self.columns = Col::DEFAULT.to_vec();
                 }
-                if ui.button("Close").clicked() {
-                    self.picking = false;
-                }
-            });
+                ui.button("Close").clicked()
+            })
+            .inner
         });
-        if !open {
+        if done {
             self.picking = false;
         }
     }
@@ -652,33 +615,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::Name, Col::Pid, Col::CommandLine];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns("pid,bogus"), vec![Col::Name, Col::Pid]);
+    fn cpu_time() {
         assert_eq!(format_cpu_time(36_610_000_000), "1:01:01");
-    }
-
-    #[test]
-    fn move_column_reorders() {
-        let mut cols = vec!["A", "B", "C", "D"];
-        move_column(&mut cols, 0, 2);
-        assert_eq!(cols, vec!["B", "C", "A", "D"]);
-
-        move_column(&mut cols, 2, 0);
-        assert_eq!(cols, vec!["A", "B", "C", "D"]);
-
-        move_column(&mut cols, 1, 3);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
-
-        // Same index does nothing
-        move_column(&mut cols, 1, 1);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
-
-        // Out of bounds does nothing
-        move_column(&mut cols, 10, 1);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
-        move_column(&mut cols, 1, 10);
-        assert_eq!(cols, vec!["A", "C", "D", "B"]);
     }
 }

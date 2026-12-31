@@ -15,8 +15,14 @@ A fast Windows Task Manager written in Rust, with every page of the Windows 11 o
 - **App history** (from SRUM, needs administrator), **Startup apps** (enable / disable, startup
   impact, Store apps), **Users** (disconnect, sign off), **Details** (34 columns, wait chain, UAC
   virtualization), **Services** (start, stop, restart).
-- **Settings**: start page, update speed, always on top, theme, hide when minimized with a
-  notification-area CPU icon, minimize on use; saved in `%APPDATA%\oxidows\taskmgr.ini`.
+- **Timeline** (oxidows only; off until you turn it on): what the PC was doing at any minute of the
+  last 7, 30 or 90 days, and which apps did it. Busiest periods, average and peak, gaps with their
+  reason (asleep, off, not recorded), a moment or a dragged range, one app's line over the chart.
+  Records while Task Manager is open or minimized to the notification area, one row a minute, in
+  `%LOCALAPPDATA%\oxidows\timeline`; nothing leaves the PC.
+- **Settings**, in groups (General, Window, Pages, Timeline, System): start page, update speed, theme,
+  always on top, hide when minimized with a notification-area CPU icon, minimize on use; saved in
+  `%APPDATA%\oxidows\taskmgr.ini`.
   Run new task, Run as administrator, search on every page, Ctrl+Tab between pages.
 
 ## Layout
@@ -36,9 +42,12 @@ cargo test --workspace
 ```
 
 `OXI_TASKMGR_TIMING=1` prints the time to the first process list and the sampler's cost.
-`OXI_TASKMGR_TAB=performance|app|startup|users|details|services|settings` opens on that page,
-`OXI_TASKMGR_RES=memory|disk0|net0|gpu0` on that Performance entry (CI uses these for screenshots,
-see `smoke.json`).
+`OXI_TASKMGR_TAB=performance|app|timeline|startup|users|details|services|settings` opens on that page,
+`OXI_TASKMGR_RES=memory|disk0|net0|gpu0|fps` on that Performance entry (CI uses these for screenshots,
+see `smoke.json`). `OXI_TASKMGR_TIMELINE_DEMO=1` fills the Timeline page with 30 made-up days,
+`OXI_TASKMGR_TIMELINE=1` records whatever the setting says, `OXI_TASKMGR_TIMELINE_DIR` puts the
+history elsewhere, `OXI_TASKMGR_SIZE=620x740` sets the window's size at the start and
+`OXI_TASKMGR_THEME=dark|light` its theme.
 
 ## Measured
 

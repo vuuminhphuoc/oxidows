@@ -2,6 +2,10 @@
 
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use taskmgr_core::Ring;
+use ui_common::Palette;
+
+/// The corners of a graph.
+const RADIUS: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AxisLabels<'a> {
@@ -72,18 +76,13 @@ pub fn multi_labeled(
 
 fn paint(ui: &Ui, rect: Rect, series: &[(&Ring, Color32)], max: f32, grid: bool, labels: Option<AxisLabels<'_>>) {
     let painter = ui.painter_at(rect);
-    let border = series.first().map_or(Color32::GRAY, |(_, c)| *c);
-    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+    let line = Stroke::new(1.0, Palette::of(ui).divider);
     if grid {
-        let line = Stroke::new(1.0, border.gamma_multiply(0.18));
-        for i in 1..10 {
-            let x = rect.left() + rect.width() * i as f32 / 10.0;
-            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], line);
+        for i in 1..4 {
+            painter.hline(rect.x_range(), rect.top() + rect.height() * i as f32 / 4.0, line);
         }
-        for i in 1..5 {
-            let y = rect.top() + rect.height() * i as f32 / 5.0;
-            painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], line);
-        }
+    } else if let Some((_, c)) = series.first() {
+        painter.rect_filled(rect, RADIUS, c.gamma_multiply(0.08));
     }
     let max = if max > 0.0 { max } else { 1.0 };
     for (ring, color) in series {
@@ -108,7 +107,7 @@ fn paint(ui: &Ui, rect: Rect, series: &[(&Ring, Color32)], max: f32, grid: bool,
             painter.add(Shape::line(pts, Stroke::new(1.5, *color)));
         }
     }
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, RADIUS, line, egui::StrokeKind::Inside);
     if let Some(lbl) = labels {
         let font = egui::FontId::proportional(11.0);
         let color = ui.visuals().weak_text_color();

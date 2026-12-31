@@ -73,11 +73,16 @@ impl Icons {
 
     /// Draws `p`'s icon (or keeps its place while it loads), then a small gap.
     pub fn show(&self, ui: &mut Ui, p: &ProcessRow) {
+        self.show_path(ui, &p.info.path);
+    }
+
+    /// [`Self::show`] for an exe that may not be running (the timeline).
+    pub fn show_path(&self, ui: &mut Ui, path: &str) {
         let mut inner = self.0.borrow_mut();
         if inner.tx.is_none() {
             return;
         }
-        let key = p.info.path.to_lowercase();
+        let key = path.to_lowercase();
         if !inner.map.contains_key("") {
             if let Some(tx) = &inner.tx {
                 let _ = tx.send(String::new());

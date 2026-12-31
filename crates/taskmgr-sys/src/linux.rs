@@ -226,6 +226,11 @@ pub fn set_startup_enabled(_item: &StartupItem, _enabled: bool) -> io::Result<()
     Err(io::Error::new(io::ErrorKind::Unsupported, "not implemented on Linux"))
 }
 
+pub fn local_offset_minutes(_minute: u32) -> i64 {
+    // Good enough for development screenshots.
+    std::env::var("OXI_UTC_OFFSET_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
 pub fn is_elevated() -> bool {
     fs::read_to_string("/proc/self/status")
         .map(|s| s.lines().any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0")))

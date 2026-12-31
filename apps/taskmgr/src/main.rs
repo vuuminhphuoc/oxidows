@@ -2,7 +2,10 @@
 // Release builds on Windows run without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod columns;
+mod commands;
 mod details;
+mod dialogs;
 mod fps;
 mod graph;
 mod history;
@@ -10,9 +13,12 @@ mod icons;
 mod keys;
 mod performance;
 mod processes;
+mod recorder;
 mod services;
 mod settings;
 mod startup;
+mod table;
+mod timeline;
 mod users;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,17 +27,30 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use columns::TableColumn;
+pub use dialogs::{ConfirmAction, Dialog};
 use taskmgr_core::{Extras, Sampler, Snapshot};
 use ui_common::SortBy;
+
+/// The height of the header row, the room above and below it, and around the content.
+const HEADER: f32 = 32.0;
+const HEADER_GAP: i8 = 6;
+const CARD_GAP: i8 = 10;
+/// The room below the last item of the navigation.
+const NAV_BOTTOM: f32 = 8.0;
+/// How wide the search box may get, and what the commands beside it leave it.
+const SEARCH_MAX: f32 = 236.0;
+const SEARCH_MIN: f32 = 130.0;
 
 /// The sort of every table, in tab order.
 type Sorts = (
     SortBy<taskmgr_core::SortKey>,
-    SortBy<history::Sort>,
+    SortBy<history::Col>,
     SortBy<startup::Col>,
     SortBy<users::Col>,
     SortBy<details::Col>,
     SortBy<services::Col>,
+    SortBy<timeline::Col>,
 );
 
 /// Shared with the sampler thread. 0 = paused.
@@ -54,6 +73,7 @@ enum Tab {
     Processes,
     Performance,
     AppHistory,
+    Timeline,
     Startup,
     Users,
     Details,
@@ -62,10 +82,11 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 8] = [
+    const ALL: [Tab; 9] = [
         Tab::Processes,
         Tab::Performance,
         Tab::AppHistory,
+        Tab::Timeline,
         Tab::Startup,
         Tab::Users,
         Tab::Details,
@@ -78,6 +99,7 @@ impl Tab {
             Tab::Processes => "Processes",
             Tab::Performance => "Performance",
             Tab::AppHistory => "App history",
+            Tab::Timeline => "Timeline",
             Tab::Startup => "Startup apps",
             Tab::Users => "Users",
             Tab::Details => "Details",
@@ -92,6 +114,7 @@ impl Tab {
             Tab::Processes => Icon::Processes,
             Tab::Performance => Icon::Performance,
             Tab::AppHistory => Icon::AppHistory,
+            Tab::Timeline => Icon::Timeline,
             Tab::Startup => Icon::Startup,
             Tab::Users => Icon::Users,
             Tab::Details => Icon::Details,
@@ -149,40 +172,6 @@ pub fn taskmgr_handler() -> ui_common::default_app::Handler {
     }
 }
 
-/// A modal-ish window opened from a menu.
-pub enum Dialog {
-    RunTask {
-        command: String,
-        admin: bool,
-    },
-    Affinity {
-        pid: u32,
-        name: String,
-        mask: u64,
-        system: u64,
-    },
-    Confirm {
-        text: String,
-        action: ConfirmAction,
-    },
-    /// Result of "Analyze wait chain"; `names` labels the blocking processes.
-    WaitChain {
-        pid: u32,
-        name: String,
-        chains: Vec<taskmgr_core::WaitChain>,
-        names: Vec<(u32, String)>,
-    },
-}
-
-/// Actions that lose someone's work, so they ask first.
-pub enum ConfirmAction {
-    SignOff { session: u32, user: String },
-    Disconnect { session: u32, user: String },
-    EndTree { pid: u32, name: String },
-    CriticalEndTask { pid: u32, name: String },
-    EfficiencyMode { pid: u32, name: String },
-}
-
 /// Shared by every tab and by background actions: the status line, an open dialog, and a
 /// request to jump to a process on the Details tab.
 #[derive(Clone, Default)]
@@ -221,6 +210,19 @@ impl Status {
             *m = Some(d);
         }
     }
+    pub fn dialog_open(&self) -> bool {
+        self.dialog.lock().is_ok_and(|m| m.is_some())
+    }
+    /// Takes the dialog out while it draws, so that it may open another one.
+    fn take_dialog(&self) -> Option<Dialog> {
+        self.dialog.lock().ok()?.take()
+    }
+    /// Puts it back, unless another one opened meanwhile.
+    fn keep_dialog(&self, d: Dialog) {
+        if let Ok(mut m) = self.dialog.lock() {
+            m.get_or_insert(d);
+        }
+    }
     pub fn used(&self) {
         self.used.store(true, Ordering::Relaxed);
     }
@@ -247,6 +249,7 @@ struct App {
     processes: processes::State,
     performance: performance::State,
     history: history::State,
+    timeline: timeline::State,
     details: details::State,
     services: services::State,
     startup: startup::State,
@@ -291,6 +294,7 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
             loop {
                 let ms = INTERVAL_MS.load(Ordering::Relaxed);
                 if ms == 0 && !first {
+                    recorder::paused();
                     thread::sleep(Duration::from_millis(200));
                     continue;
                 }
@@ -359,6 +363,10 @@ fn spawn_sampler(ctx: egui::Context, tx: Sender<Result<Arc<Snapshot>, String>>) 
                     }
                 }
                 if let Ok(s) = &msg {
+                    // The first sample has no rates yet.
+                    if !first {
+                        recorder::sample(s);
+                    }
                     let sys = &s.system;
                     let mem = if sys.mem_total == 0 { 0.0 } else { sys.mem_used as f64 * 100.0 / sys.mem_total as f64 };
                     taskmgr_sys::tray::update(
@@ -401,12 +409,20 @@ impl App {
         }
         let settings = settings::Settings::load();
         let transparent = settings.transparency && ui_common::mica::is_supported();
-        ui_common::setup_with_transparency(&cc.egui_ctx, settings.theme, transparent);
+        ui_common::set_look(ui_common::Look::Oxi);
+        // OXI_TASKMGR_THEME=dark|light: for screenshots; the setting stays as it is.
+        let theme = match std::env::var("OXI_TASKMGR_THEME").as_deref() {
+            Ok("dark") => ui_common::Theme::Dark,
+            Ok("light") => ui_common::Theme::Light,
+            _ => settings.theme,
+        };
+        ui_common::setup_with_transparency(&cc.egui_ctx, theme, transparent);
         if settings.always_on_top {
             settings.apply_on_top(&cc.egui_ctx);
         }
         let interval = std::env::var("OXI_TASKMGR_INTERVAL_MS").ok().and_then(|v| v.parse().ok());
         INTERVAL_MS.store(interval.unwrap_or(settings.interval_ms), Ordering::Relaxed);
+        recorder::configure(settings.timeline, settings.timeline_days);
         let tab = Tab::initial(&settings.default_tab);
         WANT_SERVICES.store(tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(tab == Tab::Users, Ordering::Relaxed);
@@ -426,21 +442,26 @@ impl App {
                 icons.clone(),
                 settings.group_by_type,
                 settings.values_pct,
-                processes::parse_columns(&settings.processes_columns),
+                columns::parse(&settings.processes_columns),
                 SortBy::parse(&settings.sort_processes, taskmgr_core::SortKey::from_key),
                 settings.confirm_efficiency_mode,
             ),
             performance: performance::State::with_cpu_view(settings.cpu_logical, settings.cpu_kernel),
             history: history::State::new(
                 cc.egui_ctx.clone(),
-                history::parse_columns(&settings.history_columns),
+                columns::parse(&settings.history_columns),
                 SortBy::parse(&settings.sort_history, history::Col::from_key),
                 settings.history_all_processes,
+            ),
+            timeline: timeline::State::new(
+                status.clone(),
+                icons.clone(),
+                SortBy::parse(&settings.sort_timeline, timeline::Col::from_key),
             ),
             details: details::State::new(
                 status.clone(),
                 icons.clone(),
-                details::parse_columns(&settings.details_columns),
+                columns::parse(&settings.details_columns),
                 SortBy::parse(&settings.sort_details, details::Col::from_key),
                 settings.confirm_efficiency_mode,
             ),
@@ -451,13 +472,13 @@ impl App {
             ),
             startup: startup::State::new(
                 status.clone(),
-                startup::parse_columns(&settings.startup_columns),
+                columns::parse(&settings.startup_columns),
                 SortBy::parse(&settings.sort_startup, startup::Col::from_key),
             ),
             users: users::State::new(
                 status.clone(),
                 icons.clone(),
-                users::parse_columns(&settings.users_columns),
+                columns::parse(&settings.users_columns),
                 SortBy::parse(&settings.sort_users, users::Col::from_key),
                 settings.show_full_account_name,
             ),
@@ -490,6 +511,7 @@ impl App {
             self.users.sort,
             self.details.sort,
             self.services.sort,
+            self.timeline.sort,
         )
     }
 
@@ -519,183 +541,32 @@ impl App {
 }
 
 impl App {
-    fn dialogs(&mut self, ctx: &egui::Context) {
-        let Ok(mut slot) = self.status.dialog.lock() else {
-            return;
-        };
-        let mut close = false;
-        match slot.as_mut() {
-            None => {}
-            Some(Dialog::RunTask { command, admin }) => {
-                egui::Window::new("Create new task").collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label("Type the name of a program, folder, document or Internet resource.");
-                    let r = ui.add(egui::TextEdit::singleline(command).desired_width(360.0).hint_text("e.g. notepad"));
-                    r.request_focus();
-                    ui.checkbox(admin, "Create this task with administrative privileges");
-                    ui.horizontal(|ui| {
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("OK").clicked() || enter) && !command.trim().is_empty() {
-                            match taskmgr_sys::run_new_task(command, *admin) {
-                                Ok(()) => self.status.set(format!("Started {command}")),
-                                Err(e) => self.status.set(format!("Could not start {command}: {e}")),
-                            }
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Affinity { pid, name, mask, system }) => {
-                egui::Window::new("Processor affinity").collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label(format!("Which processors are allowed to run {name} ({pid})?"));
-                    let cpus: Vec<u32> = (0..64).filter(|i| *system & (1u64 << i) != 0).collect();
-                    let mut all = *mask & *system == *system;
-                    if ui.checkbox(&mut all, "<All Processors>").changed() {
-                        *mask = if all { *system } else { 0 };
-                    }
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        egui::Grid::new("cpus").show(ui, |ui| {
-                            for (n, i) in cpus.iter().enumerate() {
-                                let mut on = *mask & (1u64 << i) != 0;
-                                if ui.checkbox(&mut on, format!("CPU {i}")).changed() {
-                                    *mask ^= 1u64 << i;
-                                }
-                                if n % 4 == 3 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(*mask != 0, egui::Button::new("OK")).clicked() {
-                            match taskmgr_sys::set_affinity(*pid, *mask) {
-                                Ok(()) => self.status.set(format!("Affinity of {name} set")),
-                                Err(e) => self.status.set(format!("Could not set affinity of {name}: {e}")),
-                            }
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Confirm { text, action }) => {
-                egui::Window::new("Task Manager").collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label(text.as_str());
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let confirm_label = match action {
-                            ConfirmAction::SignOff { .. } => "Yes",
-                            ConfirmAction::Disconnect { .. } => "Yes",
-                            ConfirmAction::EndTree { .. } => "End process tree",
-                            ConfirmAction::CriticalEndTask { .. } => "Shut down",
-                            ConfirmAction::EfficiencyMode { .. } => "Turn on Efficiency mode",
-                        };
-                        let cancel_label = match action {
-                            ConfirmAction::SignOff { .. } | ConfirmAction::Disconnect { .. } => "No",
-                            _ => "Cancel",
-                        };
-                        if ui.button(confirm_label).clicked() {
-                            let msg = match action {
-                                ConfirmAction::SignOff { session, user } => match taskmgr_sys::logoff_session(*session)
-                                {
-                                    Ok(()) => format!("Signing out {user}"),
-                                    Err(e) => format!("Could not sign out {user}: {e}"),
-                                },
-                                ConfirmAction::Disconnect { session, user } => {
-                                    match taskmgr_sys::disconnect_session(*session) {
-                                        Ok(()) => format!("Disconnected {user}"),
-                                        Err(e) => format!("Could not disconnect {user}: {e}"),
-                                    }
-                                }
-                                ConfirmAction::EndTree { pid, name } => {
-                                    processes::end_tree(&self.status, &self.snapshot.processes, *pid, name);
-                                    String::new()
-                                }
-                                ConfirmAction::CriticalEndTask { pid, name } => {
-                                    processes::end_task(&self.status, &self.snapshot.processes, *pid, name);
-                                    String::new()
-                                }
-                                ConfirmAction::EfficiencyMode { pid, name } => {
-                                    match taskmgr_sys::set_efficiency_mode(*pid, true) {
-                                        Ok(()) => format!("Efficiency mode on for {name}"),
-                                        Err(e) => format!("Could not change efficiency mode of {name}: {e}"),
-                                    }
-                                }
-                            };
-                            if !msg.is_empty() {
-                                self.status.set(msg);
-                            }
-                            close = true;
-                        }
-                        if ui.button(cancel_label).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            }
-            Some(Dialog::WaitChain { pid, name, chains, names }) => {
-                egui::Window::new("Analyze wait chain").collapsible(false).resizable(true).show(ctx, |ui| {
-                    if chains.is_empty() {
-                        ui.label(format!(
-                            "{name} ({pid}) is running normally: none of its threads are waiting on another process."
-                        ));
-                    } else {
-                        ui.label(format!("{name} ({pid}) has {} blocked thread(s).", chains.len()));
-                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                            for c in chains.iter() {
-                                let cycle = if c.cycle { "  (deadlock)" } else { "" };
-                                ui.label(format!("Thread {}: waits on {}{cycle}", c.thread, c.steps.join(" -> ")));
-                            }
-                        });
-                        if !names.is_empty() {
-                            ui.separator();
-                            ui.label("Ending one of these processes may let it continue:");
-                            for (p, n) in names.iter() {
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{n} ({p})"));
-                                    if ui.button("End process").clicked() {
-                                        self.status.set(match taskmgr_sys::end_process(*p) {
-                                            Ok(()) => format!("Ended {n} ({p})"),
-                                            Err(e) => format!("Could not end {n} ({p}): {e}"),
-                                        });
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-            }
-        }
-        if close {
-            *slot = None;
-        }
-    }
-}
-
-impl App {
     /// The navigation pane, as in Windows 11's Task Manager: a menu button that collapses it to
     /// icons, the pages, and Settings at the bottom.
     fn nav(&mut self, ui: &mut egui::Ui) {
         // Narrow windows get the icon strip, as Task Manager does.
         let open = self.nav_open && ui.ctx().content_rect().width() >= 720.0;
-        let target_width = if open { 200.0 } else { 52.0 };
+        let target_width = if open { 176.0 } else { 54.0 };
         let width = ui_common::motion::animate_value(ui.ctx(), egui::Id::new("taskmgr_nav_width"), target_width, 0.15);
-        egui::Panel::left("nav").resizable(false).exact_size(width).show(ui, |ui| {
-            ui.add_space(4.0);
-            let menu = ui_common::Icon::Menu;
-            if ui_common::tool_button(ui, menu, true, if open { "Collapse navigation" } else { "Expand navigation" })
-                .clicked()
-            {
+        let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: HEADER_GAP,
+            bottom: 0,
+        });
+        let nav = egui::Panel::left("nav").resizable(false).show_separator_line(false).frame(frame);
+        nav.exact_size(width).show(ui, |ui| {
+            // As high as the header beside it, so that the pages start where the content does.
+            let menu = ui_common::tool_button_widget(ui_common::Icon::Menu).min_size(egui::vec2(40.0, HEADER));
+            let hint = if open { "Collapse navigation" } else { "Expand navigation" };
+            if ui.add(menu).on_hover_text(hint).clicked() {
                 self.nav_open = !open;
             }
-            ui.add_space(4.0);
+            ui.add_space(f32::from(HEADER_GAP) - ui.spacing().item_spacing.y);
+            // The lowest window has room for the pages and Settings only without gaps.
+            let rows = Tab::ALL.len() as f32;
+            let spare = ui.available_height() - NAV_BOTTOM - rows * (ui_common::NAV_HEIGHT + 4.0);
+            ui.spacing_mut().item_spacing.y = (spare / rows).clamp(0.0, 4.0);
             let show_labels = open && width > 100.0;
             let mut selected_rect = None;
             let mut item = |ui: &mut egui::Ui, t: Tab| {
@@ -714,7 +585,7 @@ impl App {
                 item(ui, t);
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(6.0);
+                ui.add_space(NAV_BOTTOM);
                 item(ui, Tab::Settings);
             });
             if let Some(rect) = selected_rect {
@@ -732,78 +603,105 @@ impl App {
         });
     }
 
-    fn search_bar(&mut self, ui: &mut egui::Ui) {
+    /// The title of the page, its commands, the search box and the menu, in one row.
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let snap = self.snapshot.clone();
+        let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin {
+            left: 12,
+            right: CARD_GAP,
+            top: HEADER_GAP,
+            bottom: HEADER_GAP,
+        });
+        egui::Panel::top("header").show_separator_line(false).frame(frame).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(HEADER);
+                let end = ui.max_rect().right();
+                ui.label(egui::RichText::new(self.tab.label()).font(ui_common::theme::semibold(19.0)));
+                let more = self.tab != Tab::Settings;
+                if more {
+                    ui.add_space(4.0);
+                    let after = SEARCH_MIN + ui_common::TOOL_SIZE.x + 2.0 * ui.spacing().item_spacing.x;
+                    let room = end - ui.next_widget_position().x - after;
+                    // The Timeline's commands follow the recorder.
+                    let recording = self.tab == Tab::Timeline && self.settings.timeline;
+                    commands::show(ui, (self.tab.label(), recording), room, |c| self.commands(c, &snap));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if more {
+                        self.see_more_menu(ui);
+                    }
+                    self.search_box(ui);
+                });
+            });
+            self.info_bar(ui);
+        });
+    }
+
+    fn commands(&mut self, c: &mut commands::Commands<'_>, snap: &Snapshot) {
+        match self.tab {
+            Tab::Processes => self.processes.commands(c, snap),
+            Tab::AppHistory => self.history.commands(c),
+            Tab::Timeline => {
+                if let Some(a) = self.timeline.commands(c) {
+                    self.timeline_action(a);
+                }
+            }
+            Tab::Startup => self.startup.commands(c, snap),
+            Tab::Users => self.users.commands(c, snap),
+            Tab::Details => self.details.commands(c, snap),
+            Tab::Services => self.services.commands(c, snap),
+            Tab::Performance | Tab::Settings => {}
+        }
+        if c.button(ui_common::Icon::Add, "Run new task", true, "").clicked() {
+            self.status.open(Dialog::RunTask { command: String::new(), admin: false });
+        }
+    }
+
+    fn search_box(&mut self, ui: &mut egui::Ui) {
         let focus_search = ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::CTRL, egui::Key::E) || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
         });
         let before = self.search.clone();
-        egui::Panel::top("search").show_separator_line(false).show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let total_w = 360.0 + 16.0 + ui.spacing().item_spacing.x;
-                let pad = ((ui.available_width() - total_w) / 2.0).max(0.0);
-                ui.add_space(pad);
-                ui.label(ui_common::Icon::Search.rich());
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .desired_width(360.0)
-                        .hint_text("Type a name, publisher, or PID to search"),
-                );
-                if focus_search {
-                    r.request_focus();
-                }
-                // egui drops focus on Esc before widgets see the key, so read it from the raw events.
-                let esc = ui.input(|i| {
-                    i.raw
-                        .events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
-                });
-                if esc && (r.has_focus() || r.lost_focus()) {
-                    self.search.clear();
-                }
-            });
-            ui.add_space(4.0);
+        let width = ui.available_width().min(SEARCH_MAX);
+        let hint = if width < 200.0 { "Search" } else { "Name, publisher or PID" };
+        let p = ui_common::Palette::of(ui);
+        let r = ui.add_sized(
+            egui::vec2(width, 30.0),
+            egui::TextEdit::singleline(&mut self.search)
+                // The same on every page, or the focus is lost when typing leaves Settings.
+                .id(egui::Id::new("search"))
+                .prefix(ui_common::Icon::Search.sized(14.0).color(p.text_secondary))
+                .margin(egui::Margin::symmetric(8, 0))
+                .vertical_align(egui::Align::Center)
+                .hint_text(hint),
+        );
+        let r = r.on_hover_text("Type a name, publisher, or PID to search (Ctrl+F)");
+        if focus_search {
+            r.request_focus();
+        }
+        // egui drops focus on Esc before widgets see the key, so read it from the raw events.
+        let esc = ui.input(|i| {
+            i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
         });
+        if esc && !dialogs::is_open(ui.ctx()) && (r.has_focus() || r.lost_focus()) {
+            self.search.clear();
+        }
         if self.search != before && matches!(self.tab, Tab::Performance | Tab::Settings) {
             self.tab = Tab::Processes;
         }
     }
 
-    /// The page title on the left, commands on the right.
-    fn header(&mut self, ui: &mut egui::Ui) {
-        let snap = self.snapshot.clone();
-        egui::Panel::top("header").show_separator_line(false).show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui_common::page_title(ui, self.tab.label());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.tab != Tab::Settings {
-                        self.see_more_menu(ui);
-                        ui_common::command_separator(ui);
-                        match self.tab {
-                            Tab::Processes => self.processes.commands(ui, &snap),
-                            Tab::Performance => {}
-                            Tab::AppHistory => self.history.commands(ui),
-                            Tab::Startup => self.startup.commands(ui, &snap),
-                            Tab::Users => self.users.commands(ui, &snap),
-                            Tab::Details => self.details.commands(ui, &snap),
-                            Tab::Services => self.services.commands(ui, &snap),
-                            Tab::Settings => {}
-                        }
-                        if self.tab != Tab::Performance {
-                            ui_common::command_separator(ui);
-                        }
-                        if ui_common::command_button(ui, ui_common::Icon::Add, "Run new task", true, "").clicked() {
-                            self.status.open(Dialog::RunTask { command: String::new(), admin: false });
-                        }
-                    }
-                });
-            });
-            self.info_bar(ui);
-            ui.add_space(4.0);
-        });
+    fn timeline_action(&mut self, a: timeline::Action) {
+        match a {
+            timeline::Action::StartRecording => self.settings.timeline = true,
+        }
+        self.apply_timeline();
+    }
+
+    /// Applies and saves Settings > Timeline.
+    fn apply_timeline(&mut self) {
+        recorder::configure(self.settings.timeline, self.settings.timeline_days);
+        self.save_settings();
     }
 
     fn see_more_menu(&mut self, ui: &mut egui::Ui) {
@@ -817,6 +715,20 @@ impl App {
             } else if self.tab == Tab::AppHistory {
                 if ui_common::menu_item(ui, ui_common::Icon::Refresh, "Refresh", None).clicked() {
                     self.history.start();
+                    ui.close();
+                }
+                ui.separator();
+            }
+            if self.tab == Tab::Timeline {
+                if self.settings.timeline
+                    && ui_common::menu_item(ui, ui_common::Icon::Stop, "Stop recording", None).clicked()
+                {
+                    self.settings.timeline = false;
+                    self.apply_timeline();
+                    ui.close();
+                }
+                if ui_common::menu_item(ui, ui_common::Icon::Settings, "Timeline settings", None).clicked() {
+                    self.tab = Tab::Settings;
                     ui.close();
                 }
                 ui.separator();
@@ -839,7 +751,10 @@ impl App {
                 );
                 if r.clicked() {
                     match taskmgr_sys::restart_elevated() {
-                        Ok(()) => std::process::exit(0),
+                        Ok(()) => {
+                            recorder::finish();
+                            std::process::exit(0)
+                        }
                         Err(e) => self.status.set(e.to_string()),
                     }
                     ui.close();
@@ -904,6 +819,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        recorder::finish();
         taskmgr_sys::shutdown();
     }
 
@@ -976,10 +892,11 @@ impl eframe::App for App {
             self.tab = Tab::ALL[if next { (i + 1) % n } else { (i + n - 1) % n }];
         }
 
+        let picking = self.tab == Tab::Details && self.details.picking();
+        dialogs::begin_frame(ui.ctx(), self.status.dialog_open() || picking);
         // Summary view: the Performance list alone, as in Task Manager.
         let summary = self.tab == Tab::Performance && self.performance.summary;
         if !summary {
-            self.search_bar(ui);
             self.nav(ui);
             self.header(ui);
         }
@@ -993,22 +910,70 @@ impl eframe::App for App {
             self.search = pid.to_string();
             self.services.show_pid(pid);
         }
-        self.dialogs(ui.ctx());
+        dialogs::show(ui.ctx(), &self.status, &snap.processes);
         WANT_SERVICES.store(self.tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(self.tab == Tab::Users, Ordering::Relaxed);
+        if self.tab != Tab::Timeline {
+            self.timeline.leave();
+        }
 
-        let content = ui_common::content_frame(ui.style());
+        // The content is a card on the window; the list alone (summary view) fills it, and Settings
+        // has a card for each of its groups.
+        let style = ui.style();
+        let edge = if summary { 0 } else { CARD_GAP };
+        let settings = self.tab == Tab::Settings;
+        let around = egui::Frame::new().fill(style.visuals.panel_fill).inner_margin(egui::Margin {
+            left: 0,
+            right: edge,
+            top: 0,
+            bottom: edge,
+        });
+        let card = egui::Frame::new()
+            .fill(style.visuals.extreme_bg_color)
+            .stroke(if summary { egui::Stroke::NONE } else { style.visuals.widgets.noninteractive.bg_stroke })
+            .corner_radius(if summary { 0 } else { 8 })
+            .inner_margin(egui::Margin::symmetric((table::GAP / 2.0) as i8, 4));
         let sorts = self.sorts();
-        egui::CentralPanel::default().frame(content).show(ui, |ui| match self.tab {
+        egui::CentralPanel::default().frame(around).show(ui, |ui| {
+            if settings {
+                return self.content(ui, &snap);
+            }
+            card.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.content(ui, &snap);
+            });
+        });
+        if self.processes.group != self.settings.group_by_type {
+            self.settings.group_by_type = self.processes.group;
+            self.save_settings();
+        }
+        if self.sorts() != sorts {
+            let s = &mut self.settings;
+            s.sort_processes = self.processes.sort.to_text(taskmgr_core::SortKey::key);
+            s.sort_history = self.history.sort.to_text(history::Col::key);
+            s.sort_startup = self.startup.sort.to_text(startup::Col::key);
+            s.sort_users = self.users.sort.to_text(users::Col::key);
+            s.sort_details = self.details.sort.to_text(details::Col::key);
+            s.sort_services = self.services.sort.to_text(services::Col::key);
+            s.sort_timeline = self.timeline.sort.to_text(timeline::Col::key);
+            self.save_settings();
+        }
+    }
+}
+
+impl App {
+    /// The page itself.
+    fn content(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        match self.tab {
             Tab::Processes => {
                 self.processes.filter = self.search.clone();
-                if self.processes.show(ui, &snap) {
-                    self.settings.processes_columns = processes::columns_text(&self.processes.columns);
+                if self.processes.show(ui, snap) {
+                    self.settings.processes_columns = columns::to_text(&self.processes.columns);
                     self.save_settings();
                 }
             }
             Tab::Performance => {
-                self.performance.show(ui, &snap);
+                self.performance.show(ui, snap);
                 let p = &self.performance;
                 if (p.per_core, p.kernel) != (self.settings.cpu_logical, self.settings.cpu_kernel) {
                     self.settings.cpu_logical = p.per_core;
@@ -1020,35 +985,41 @@ impl eframe::App for App {
                 self.history.filter = self.search.clone();
                 self.history.show_all_processes = self.settings.history_all_processes;
                 if self.history.show(ui, self.elevated) {
-                    self.settings.history_columns = history::columns_text(&self.history.columns);
+                    self.settings.history_columns = columns::to_text(&self.history.columns);
                     self.save_settings();
+                }
+            }
+            Tab::Timeline => {
+                self.timeline.filter = self.search.clone();
+                if let Some(a) = self.timeline.show(ui) {
+                    self.timeline_action(a);
                 }
             }
             Tab::Startup => {
                 self.startup.filter = self.search.clone();
-                if self.startup.show(ui, &snap) {
-                    self.settings.startup_columns = startup::columns_text(&self.startup.columns);
+                if self.startup.show(ui, snap) {
+                    self.settings.startup_columns = columns::to_text(&self.startup.columns);
                     self.save_settings();
                 }
             }
             Tab::Users => {
                 self.users.filter = self.search.clone();
                 self.users.show_full_name = self.settings.show_full_account_name;
-                if self.users.show(ui, &snap) {
-                    self.settings.users_columns = users::columns_text(&self.users.columns);
+                if self.users.show(ui, snap) {
+                    self.settings.users_columns = columns::to_text(&self.users.columns);
                     self.save_settings();
                 }
             }
             Tab::Details => {
                 self.details.filter = self.search.clone();
-                if self.details.show(ui, &snap) {
-                    self.settings.details_columns = details::columns_text(&self.details.columns);
+                if self.details.show(ui, snap) {
+                    self.settings.details_columns = columns::to_text(&self.details.columns);
                     self.save_settings();
                 }
             }
             Tab::Services => {
                 self.services.filter = self.search.clone();
-                self.services.show(ui, &snap);
+                self.services.show(ui, snap);
             }
             Tab::Settings => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1063,6 +1034,9 @@ impl eframe::App for App {
                             s.apply_on_top(ui.ctx());
                         }
                         INTERVAL_MS.store(s.interval_ms, Ordering::Relaxed);
+                        if (s.timeline, s.timeline_days) != (before.timeline, before.timeline_days) {
+                            recorder::configure(s.timeline, s.timeline_days);
+                        }
                         self.processes.set_group(s.group_by_type);
                         self.processes.percent = s.values_pct;
                         // "Reset" also clears the Performance graph choices.
@@ -1070,32 +1044,12 @@ impl eframe::App for App {
                         self.performance.kernel = s.cpu_kernel;
                         self.processes.confirm_efficiency = s.confirm_efficiency_mode;
                         self.details.confirm_efficiency = s.confirm_efficiency_mode;
-                        self.users.show_full_name = s.show_full_account_name;
-                        self.history.show_all_processes = s.history_all_processes;
                         self.save_settings();
                     }
                     // As in Windows 11's Task Manager, About closes the Settings page.
-                    ui.add_space(20.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("About").strong().size(16.0));
-                    self.updater.ui(ui);
+                    settings::about(ui, |ui| self.updater.ui(ui));
                 });
             }
-        });
-        if self.processes.group != self.settings.group_by_type {
-            self.settings.group_by_type = self.processes.group;
-            self.save_settings();
-        }
-        if self.sorts() != sorts {
-            let s = &mut self.settings;
-            s.sort_processes = self.processes.sort.to_text(taskmgr_core::SortKey::key);
-            s.sort_history = self.history.sort.to_text(history::Sort::key);
-            s.sort_startup = self.startup.sort.to_text(startup::Col::key);
-            s.sort_users = self.users.sort.to_text(users::Col::key);
-            s.sort_details = self.details.sort.to_text(details::Col::key);
-            s.sort_services = self.services.sort.to_text(services::Col::key);
-            self.save_settings();
         }
     }
 }
@@ -1206,6 +1160,13 @@ fn take_handed_args() {
     let _ = HANDED_ARGS.set(text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect());
 }
 
+/// OXI_TASKMGR_SIZE=620x720: the window's size at the start, for screenshots.
+fn window_size() -> Option<[f32; 2]> {
+    let v = std::env::var("OXI_TASKMGR_SIZE").ok()?;
+    let (w, h) = v.split_once('x')?;
+    Some([w.parse().ok()?, h.parse().ok()?])
+}
+
 fn run(renderer: ui_common::Renderer) -> eframe::Result {
     let settings = settings::Settings::load();
     let transparent = settings.transparency && ui_common::mica::is_supported();
@@ -1214,7 +1175,7 @@ fn run(renderer: ui_common::Renderer) -> eframe::Result {
         .with_icon(Arc::new(
             eframe::icon_data::from_png_bytes(ui_common::app_icon::TASKMGR_PNG).expect("embedded icon is a PNG"),
         ))
-        .with_inner_size([1000.0, 660.0])
+        .with_inner_size(window_size().unwrap_or([1000.0, 660.0]))
         .with_min_inner_size([560.0, 360.0]);
     if transparent {
         viewport = viewport.with_transparent(true);

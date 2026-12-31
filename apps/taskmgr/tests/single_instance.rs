@@ -21,13 +21,15 @@ fn start(args: &[&str]) -> Kill {
 /// Waits up to `secs` for the process to exit; its exit code, or None if still running.
 fn exit_within(p: &mut Kill, secs: u64) -> Option<i32> {
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(secs) {
+    loop {
         if let Some(s) = p.0.try_wait().unwrap() {
             return Some(s.code().unwrap_or(-1));
         }
+        if t.elapsed() >= Duration::from_secs(secs) {
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
-    None
 }
 
 #[test]

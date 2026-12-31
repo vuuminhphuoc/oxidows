@@ -4,13 +4,15 @@
 use std::collections::HashSet;
 
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
 use taskmgr_core::{
     ColumnTotals, ProcessRow, Snapshot, UserUsage, display_name, format_bits_per_sec, format_bytes, users_view,
 };
-use ui_common::{SORT_HEADER_TOTAL_HEIGHT, SortBy, cmp_text, sort_header_total};
+use ui_common::{Palette, SortBy, cmp_text, theme};
 
+use crate::columns::{self, Fixed, TableColumn};
+use crate::commands::Commands;
 use crate::icons::Icons;
+use crate::table::{self, Width};
 use crate::{ConfirmAction, Dialog, Status};
 
 /// The columns, in order; any of them sorts the users, and the processes under an expanded user
@@ -30,8 +32,8 @@ pub enum Col {
     Gpu,
 }
 
-impl Col {
-    pub const ALL: [Col; 11] = [
+impl TableColumn for Col {
+    const ALL: &[Self] = &[
         Col::User,
         Col::Id,
         Col::Session,
@@ -44,11 +46,11 @@ impl Col {
         Col::Network,
         Col::Gpu,
     ];
+    const DEFAULT: &[Self] =
+        &[Col::User, Col::Id, Col::Status, Col::Processes, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu];
+    const FIXED: Fixed<Self> = Fixed::Column(Col::User);
 
-    pub const DEFAULT: [Col; 9] =
-        [Col::User, Col::Id, Col::Status, Col::Processes, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu];
-
-    pub fn key(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Col::User => "user",
             Col::Id => "id",
@@ -64,11 +66,7 @@ impl Col {
         }
     }
 
-    pub fn from_key(k: &str) -> Option<Col> {
-        Col::ALL.into_iter().find(|c| c.key() == k)
-    }
-
-    pub fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Col::User => "User",
             Col::Id => "ID",
@@ -84,19 +82,24 @@ impl Col {
         }
     }
 
-    fn column(self) -> Column {
+    fn right(self) -> bool {
+        matches!(self, Col::Id | Col::Processes | Col::Cpu | Col::Memory | Col::Disk | Col::Network | Col::Gpu)
+    }
+}
+
+impl Col {
+    fn width(self) -> Width {
         match self {
-            Col::User => Column::initial(240.0).clip(true),
-            Col::Id => Column::exact(60.0),
-            Col::Session => Column::initial(90.0).clip(true),
-            Col::ClientName => Column::initial(110.0).clip(true),
-            Col::Status => Column::exact(100.0),
-            Col::Processes => Column::exact(80.0),
-            Col::Cpu => Column::exact(70.0),
-            Col::Memory => Column::exact(130.0),
-            Col::Disk => Column::exact(90.0),
-            Col::Network => Column::exact(90.0),
-            Col::Gpu => Column::exact(70.0),
+            Col::User => Width::Clip(240.0),
+            Col::Id => Width::Exact(48.0),
+            Col::Session => Width::Clip(90.0),
+            Col::ClientName => Width::Clip(110.0),
+            Col::Status => Width::Exact(92.0),
+            Col::Processes => Width::Exact(78.0),
+            Col::Cpu => Width::Exact(52.0),
+            Col::Memory => Width::Exact(96.0),
+            Col::Disk | Col::Network => Width::Exact(76.0),
+            Col::Gpu => Width::Exact(48.0),
         }
     }
 
@@ -135,21 +138,6 @@ impl Col {
     }
 }
 
-pub fn parse_columns(v: &str) -> Vec<Col> {
-    if v.trim().is_empty() {
-        return Col::DEFAULT.to_vec();
-    }
-    let mut cols: Vec<Col> = v.split(',').filter_map(|k| Col::from_key(k.trim())).collect();
-    if !cols.contains(&Col::User) {
-        cols.insert(0, Col::User);
-    }
-    cols
-}
-
-pub fn columns_text(cols: &[Col]) -> String {
-    cols.iter().map(|c| c.key()).collect::<Vec<_>>().join(",")
-}
-
 /// A user with the disk and network totals of their processes.
 struct UserLine {
     u: UserUsage,
@@ -161,9 +149,9 @@ struct UserLine {
 
 fn net_cell(ui: &mut Ui, on: bool, bps: f64) {
     if on {
-        ui.label(format_bits_per_sec(bps));
+        table::number(ui, format_bits_per_sec(bps), None);
     } else {
-        ui.label(RichText::new("-").weak()).on_hover_text(crate::processes::NET_HINT);
+        table::right(ui, RichText::new("-").color(Palette::of(ui).dim)).on_hover_text(crate::processes::NET_HINT);
     }
 }
 
@@ -203,13 +191,13 @@ impl State {
         }
     }
 
-    pub fn commands(&mut self, ui: &mut Ui, snap: &Snapshot) {
+    pub fn commands(&mut self, c: &mut Commands<'_>, snap: &Snapshot) {
         let sessions = snap.sessions.as_deref().map(Vec::as_slice).unwrap_or(&[]);
         let users = users_view(&snap.processes, sessions);
         let sel = self.selected.and_then(|id| users.iter().find(|u| u.session_id == id));
         let can = sel.is_some_and(|u| !u.state.is_empty());
 
-        if ui_common::command_button(ui, ui_common::Icon::Close, "Sign off", can, "").clicked()
+        if c.button(ui_common::Icon::Close, "Sign off", can, "").clicked()
             && let Some(u) = sel
         {
             self.status.open(Dialog::Confirm {
@@ -217,7 +205,7 @@ impl State {
                 action: ConfirmAction::SignOff { session: u.session_id, user: u.user.clone() },
             });
         }
-        if ui_common::command_button(ui, ui_common::Icon::DisconnectDrive, "Disconnect", can, "").clicked()
+        if c.button(ui_common::Icon::DisconnectDrive, "Disconnect", can, "").clicked()
             && let Some(u) = sel
         {
             self.status.open(Dialog::Confirm {
@@ -225,14 +213,8 @@ impl State {
                 action: ConfirmAction::Disconnect { session: u.session_id, user: u.user.clone() },
             });
         }
-        if ui_common::command_button(
-            ui,
-            ui_common::Icon::Users,
-            "Manage user accounts",
-            true,
-            "Open user accounts in Windows Settings",
-        )
-        .clicked()
+        if c.button(ui_common::Icon::Users, "Manage user accounts", true, "Open user accounts in Windows Settings")
+            .clicked()
         {
             let _ = taskmgr_sys::open_url("ms-settings:otherusers");
         }
@@ -319,18 +301,9 @@ impl State {
             scroll_to = Some(line_idx);
         }
         let cols = self.columns.clone();
-        let mut table = TableBuilder::new(ui)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (idx, &c) in cols.iter().enumerate() {
-            table = table.column(if idx + 1 == cols.len() { Column::remainder().clip(true) } else { c.column() });
-        }
-        if let Some(idx) = scroll_to {
-            table = table.scroll_to_row(idx, Some(egui::Align::Center));
-        }
-        table
-            .header(SORT_HEADER_TOTAL_HEIGHT, |mut h| {
+        let widths = table::fill_last(cols.iter().map(|c| c.width()));
+        table::show(ui, "users", &widths, table::HEAD_TOTAL, scroll_to, |t| {
+            t.header(table::HEAD_TOTAL, |mut h| {
                 for &c in &cols {
                     let total = match c {
                         Col::Cpu => Some(totals.cpu),
@@ -342,24 +315,23 @@ impl State {
                     }
                     .map(ColumnTotals::label);
                     h.col(|ui| {
-                        let resp = sort_header_total(ui, c.title(), total.as_deref(), self.sort.arrow(c));
+                        let resp = table::Head {
+                            title: c.title(),
+                            right: c.right(),
+                            total: total.as_deref(),
+                            sorted: self.sort.arrow(c),
+                            ..Default::default()
+                        }
+                        .show(ui);
                         if resp.clicked() {
                             clicked = Some(c);
                         }
-                        resp.context_menu(|ui| {
-                            ui_common::column_chooser_menu(
-                                ui,
-                                &Col::ALL,
-                                &mut self.columns,
-                                Some(("User", Col::User)),
-                                |c| c.title(),
-                            );
-                        });
+                        resp.context_menu(|ui| columns::header_menu(ui, &mut self.columns));
                     });
                 }
             })
             .body(|body| {
-                body.rows(22.0, lines.len(), |mut row| match lines[row.index()] {
+                body.rows(table::ROW, lines.len(), |mut row| match lines[row.index()] {
                     Line::User(i) => {
                         let UserLine { u, disk, net, gpu, display_user } = &users[i];
                         let (disk, net, gpu) = (*disk, *net, *gpu);
@@ -368,14 +340,15 @@ impl State {
                         for &c in &cols {
                             row.col(|ui| match c {
                                 Col::User => {
+                                    table::tight(ui);
                                     let icon =
                                         if open { ui_common::Icon::ChevronDown } else { ui_common::Icon::ChevronRight };
                                     ui.label(RichText::new(icon.glyph()).font(ui_common::Icon::font(12.0)));
                                     let name = if display_user.is_empty() { "(system)" } else { display_user };
-                                    ui.label(RichText::new(name).strong());
+                                    ui.label(RichText::new(name).font(theme::semibold(theme::BODY)));
                                 }
                                 Col::Id => {
-                                    ui.label(u.session_id.to_string());
+                                    table::right(ui, u.session_id.to_string());
                                 }
                                 Col::Session => {
                                     ui.label(&u.session_name);
@@ -387,24 +360,22 @@ impl State {
                                     ui.label(&u.state);
                                 }
                                 Col::Processes => {
-                                    ui.label(u.processes.to_string());
+                                    table::right(ui, u.processes.to_string());
                                 }
                                 Col::Cpu => {
-                                    ui.label(format!("{:.1}%", u.cpu_pct.min(100.0)));
+                                    table::number(ui, format!("{:.1}%", u.cpu_pct.min(100.0)), None);
                                 }
                                 Col::Memory => {
-                                    ui.label(format!(
-                                        "{} ({:.0}%)",
-                                        format_bytes(u.memory as f64),
-                                        u.memory as f64 * 100.0 / mem_total
-                                    ));
+                                    let share = u.memory as f64 * 100.0 / mem_total;
+                                    let text = format!("{} ({share:.0}%)", format_bytes(u.memory as f64));
+                                    table::number(ui, text, None);
                                 }
                                 Col::Disk => {
-                                    ui.label(format!("{}/s", format_bytes(disk)));
+                                    table::number(ui, format!("{}/s", format_bytes(disk)), None);
                                 }
                                 Col::Network => net_cell(ui, net_on, net),
                                 Col::Gpu => {
-                                    ui.label(format!("{:.1}%", gpu.min(100.0)));
+                                    table::number(ui, format!("{:.1}%", gpu.min(100.0)), None);
                                 }
                             });
                         }
@@ -418,32 +389,34 @@ impl State {
                         for &c in &cols {
                             row.col(|ui| match c {
                                 Col::User => {
+                                    table::tight(ui);
                                     ui.add_space(18.0);
                                     self.icons.show(ui, p);
                                     ui.label(display_name(p));
                                 }
                                 Col::Id => {
-                                    ui.label(RichText::new(p.pid.to_string()).weak());
+                                    table::right(ui, RichText::new(p.pid.to_string()).weak());
                                 }
                                 Col::Session | Col::ClientName | Col::Status | Col::Processes => {}
                                 Col::Cpu => {
-                                    ui.label(format!("{:.1}%", p.cpu_pct));
+                                    table::number(ui, format!("{:.1}%", p.cpu_pct), None);
                                 }
                                 Col::Memory => {
-                                    ui.label(format_bytes(p.memory as f64));
+                                    table::number(ui, format_bytes(p.memory as f64), None);
                                 }
                                 Col::Disk => {
-                                    ui.label(format!("{}/s", format_bytes(p.disk_bps)));
+                                    table::number(ui, format!("{}/s", format_bytes(p.disk_bps)), None);
                                 }
                                 Col::Network => net_cell(ui, net_on, p.net_bps),
                                 Col::Gpu => {
-                                    ui.label(format!("{:.1}%", p.gpu_pct));
+                                    table::number(ui, format!("{:.1}%", p.gpu_pct), None);
                                 }
                             });
                         }
                     }
                 });
             });
+        });
         if let Some(c) = clicked {
             self.sort.click(c, c.descending_first());
         }
@@ -456,17 +429,5 @@ impl State {
             self.sort = SortBy::new(Col::User, false);
         }
         self.columns != before
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn columns_round_trip() {
-        let cols = vec![Col::User, Col::Id, Col::Gpu];
-        assert_eq!(parse_columns(&columns_text(&cols)), cols);
-        assert_eq!(parse_columns(""), Col::DEFAULT.to_vec());
     }
 }

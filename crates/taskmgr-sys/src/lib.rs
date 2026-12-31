@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub use taskmgr_core::RawSample;
 use taskmgr_core::{CpuInfo, Extras, Service, Session, StartupItem, StaticInfo};
 
+pub mod timeline;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
