@@ -398,7 +398,6 @@ impl Default for Rules {
 
 /// A selection that passed every check.
 struct Job {
-    op: FileOp,
     base: PathBuf,
     names: Vec<String>,
     dest: Option<PathBuf>,
@@ -475,7 +474,7 @@ fn check(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, rules: &Rules) ->
         FileOp::Move => {}
     }
     let names = sources.iter().filter_map(|s| s.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
-    Ok(Job { op, base: exact(base), names, dest: to, bin })
+    Ok(Job { base: exact(base), names, dest: to, bin })
 }
 
 /// Reads the selection and checks its size against what it needs.
