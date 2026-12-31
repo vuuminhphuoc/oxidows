@@ -180,10 +180,11 @@ mod windows_only {
             assert!(file_op_silent(op, &[from.to_path_buf()], to).unwrap());
             t.elapsed()
         };
+        type Engine<'a> = &'a dyn Fn(FileOp, &std::path::Path, Option<&std::path::Path>) -> Duration;
+        let engines: [Engine; 2] = [&quick, &shell];
         let mut times: [[Vec<Duration>; 2]; 3] = Default::default();
         for round in 0..3 {
-            for (who, engine) in [&quick as &dyn Fn(_, &std::path::Path, _) -> Duration, &shell].into_iter().enumerate()
-            {
+            for (who, engine) in engines.into_iter().enumerate() {
                 for (k, op) in [FileOp::Recycle, FileOp::Delete].into_iter().enumerate() {
                     let to = base.join(format!("{round}-{who}-{k}"));
                     std::fs::create_dir(&to)?;

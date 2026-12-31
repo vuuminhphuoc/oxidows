@@ -217,7 +217,10 @@ fn refuses_what_needs_a_question_or_is_special() {
     assert_eq!(delete(PathBuf::from(r"C:\$Recycle.Bin\x")), special);
     assert!(delete(PathBuf::from(r"C:\")).is_err());
     let few = Rules { min_files: 1000, ..RULES };
-    assert_eq!(run_quietly(FileOp::Delete, &[tree.clone()], None, &few), Err(Refused::Because("few files")));
+    assert_eq!(
+        run_quietly(FileOp::Delete, std::slice::from_ref(&tree), None, &few),
+        Err(Refused::Because("few files"))
+    );
     assert_eq!(snapshot(&tree).len(), 1 + 5 + 15 + 1 + 300 + 4 - 1);
 }
 
