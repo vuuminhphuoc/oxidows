@@ -51,6 +51,13 @@ jobs:
           name: smoke-results
           path: smoke/
           if-no-files-found: ignore
+      # CPU and memory of a window nobody can see: covered, minimized, in the tray.
+      - name: Out of sight
+        shell: pwsh
+        run: |
+          ./scripts/hidden.ps1 -Exe target/release/oxi-taskmgr.exe -Name taskmgr -Taskmgr
+          ./scripts/hidden.ps1 -Exe target/release/oxi-explorer.exe -Name explorer
+        timeout-minutes: 10
       # Real mouse input on the runner's desktop: oxi-explorer drags files out to another program
       # and takes a drop from one (see scripts/dnd-test.ps1).
       - name: Drag and drop test
