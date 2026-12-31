@@ -203,6 +203,9 @@ pub struct MapDrive {
     pub persistent: bool,
 }
 
+/// How many closed tabs Ctrl+Shift+T can bring back.
+const MAX_CLOSED_TABS: usize = 20;
+
 /// A tab that is not on screen: just enough to bring it back (the listing is re-read, which
 /// takes milliseconds, rather than kept in memory).
 pub struct TabSnap {
@@ -369,6 +372,8 @@ struct App {
     pub tree: HashMap<PathBuf, Vec<String>>,
     tree_pending: HashSet<PathBuf>,
     pub active_tab: usize,
+    /// Closed tabs and where they were, newest last (Ctrl+Shift+T).
+    pub closed_tabs: Vec<(usize, TabSnap)>,
     pub reveal_tree: Option<PathBuf>,
     fullscreen: bool,
     pub wheel_zoom_accum: f32,
@@ -500,6 +505,7 @@ impl App {
             tree: HashMap::new(),
             tree_pending: HashSet::new(),
             active_tab: 0,
+            closed_tabs: Vec::new(),
             reveal_tree: None,
             fullscreen: false,
             wheel_zoom_accum: 0.0,
@@ -1338,18 +1344,43 @@ impl App {
     }
 
     pub fn close_tab(&mut self, i: usize) {
+        if let Some(tab) = self.take_tab(i) {
+            self.remember_closed([(i, tab)]);
+        }
+    }
+
+    /// Removes tab `i` from the bar. The last one closes the window instead.
+    fn take_tab(&mut self, i: usize) -> Option<TabSnap> {
         if self.tabs.len() <= 1 {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+            return None;
         }
         if i == self.active_tab {
             let next = if i + 1 < self.tabs.len() { i + 1 } else { i - 1 };
             self.switch_tab(next);
         }
-        self.tabs.remove(i);
+        let tab = self.tabs.remove(i);
         if self.active_tab > i {
             self.active_tab -= 1;
         }
+        Some(tab)
+    }
+
+    fn remember_closed(&mut self, tabs: impl IntoIterator<Item = (usize, TabSnap)>) {
+        self.closed_tabs.extend(tabs);
+        let over = self.closed_tabs.len().saturating_sub(MAX_CLOSED_TABS);
+        self.closed_tabs.drain(..over);
+    }
+
+    /// Brings back the tab closed last, with its history, where it was.
+    pub fn reopen_tab(&mut self) {
+        let Some((at, tab)) = self.closed_tabs.pop() else { return };
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        if self.active_tab >= at {
+            self.active_tab += 1;
+        }
+        self.switch_tab(at);
     }
 
     /// Duplicates tab `i`: creates a new tab right of `i` on the same folder and focuses it.
@@ -1382,9 +1413,10 @@ impl App {
         }
         self.switch_tab(i);
         let tab = self.tabs.remove(i);
-        self.tabs.clear();
-        self.tabs.push(tab);
+        // From the right, so reopening them one by one puts each back where it was.
+        let others = std::mem::replace(&mut self.tabs, vec![tab]).into_iter().enumerate();
         self.active_tab = 0;
+        self.remember_closed(others.map(|(n, t)| (if n < i { n } else { n + 1 }, t)).rev().collect::<Vec<_>>());
     }
 
     /// Closes all tabs to the right of `i`, keeping `active_tab` valid.
@@ -1395,7 +1427,8 @@ impl App {
         if self.active_tab > i {
             self.switch_tab(i);
         }
-        self.tabs.truncate(i + 1);
+        let closed: Vec<_> = self.tabs.drain(i + 1..).enumerate().map(|(n, t)| (i + 1 + n, t)).rev().collect();
+        self.remember_closed(closed);
     }
 
     pub fn tab_title(&self, i: usize) -> String {
@@ -2325,8 +2358,9 @@ impl App {
     /// A tab dragged out of the bar: its folder opens in a new window and the tab closes.
     pub fn tear_off_tab(&mut self, i: usize) {
         let folder = if i == self.active_tab { self.cur.clone() } else { self.tabs[i].cur.clone() };
+        // It lives on in the other window, so it is not one to reopen here.
         if self.open_window(&folder) {
-            self.close_tab(i);
+            self.take_tab(i);
         }
     }
 
@@ -2381,6 +2415,10 @@ impl App {
         }
         if ui.input_mut(|i| i.consume_key(ctrl | Modifiers::SHIFT, Key::S)) {
             self.toggle_split();
+        }
+        // With Shift first: a plain Ctrl+T also matches while Shift is held.
+        if ui.input_mut(|i| i.consume_key(ctrl | Modifiers::SHIFT, Key::T)) {
+            self.reopen_tab();
         }
         let (new_tab, close_tab, prev_tab, next_tab) = ui.input_mut(|i| {
             (
