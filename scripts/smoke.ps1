@@ -26,6 +26,7 @@ public static class SmokeWin32 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 "@
@@ -105,6 +106,9 @@ $p.Refresh()
 $shot = Join-Path $OutDir "$Name.png"
 try {
     [SmokeWin32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+    # In the corner of the screen (SWP_NOSIZE | SWP_NOZORDER): the runner's screen is small, and
+    # where Windows puts a new window part of it may be off the screen.
+    [SmokeWin32]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 5) | Out-Null
     Start-Sleep -Milliseconds 500
     $r = New-Object SmokeWin32+RECT
     [SmokeWin32]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null

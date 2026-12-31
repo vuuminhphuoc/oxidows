@@ -410,7 +410,13 @@ impl App {
         let settings = settings::Settings::load();
         let transparent = settings.transparency && ui_common::mica::is_supported();
         ui_common::set_look(ui_common::Look::Oxi);
-        ui_common::setup_with_transparency(&cc.egui_ctx, settings.theme, transparent);
+        // OXI_TASKMGR_THEME=dark|light: for screenshots; the setting stays as it is.
+        let theme = match std::env::var("OXI_TASKMGR_THEME").as_deref() {
+            Ok("dark") => ui_common::Theme::Dark,
+            Ok("light") => ui_common::Theme::Light,
+            _ => settings.theme,
+        };
+        ui_common::setup_with_transparency(&cc.egui_ctx, theme, transparent);
         if settings.always_on_top {
             settings.apply_on_top(&cc.egui_ctx);
         }
@@ -911,9 +917,11 @@ impl eframe::App for App {
             self.timeline.leave();
         }
 
-        // The content is a card on the window; the list alone (summary view) fills it.
+        // The content is a card on the window; the list alone (summary view) fills it, and Settings
+        // has a card for each of its groups.
         let style = ui.style();
         let edge = if summary { 0 } else { CARD_GAP };
+        let settings = self.tab == Tab::Settings;
         let around = egui::Frame::new().fill(style.visuals.panel_fill).inner_margin(egui::Margin {
             left: 0,
             right: edge,
@@ -927,10 +935,13 @@ impl eframe::App for App {
             .inner_margin(egui::Margin::symmetric((table::GAP / 2.0) as i8, 4));
         let sorts = self.sorts();
         egui::CentralPanel::default().frame(around).show(ui, |ui| {
+            if settings {
+                return self.content(ui, &snap);
+            }
             card.show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 self.content(ui, &snap);
-            })
+            });
         });
         if self.processes.group != self.settings.group_by_type {
             self.settings.group_by_type = self.processes.group;
@@ -1036,11 +1047,7 @@ impl App {
                         self.save_settings();
                     }
                     // As in Windows 11's Task Manager, About closes the Settings page.
-                    ui.add_space(20.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("About").strong().size(16.0));
-                    self.updater.ui(ui);
+                    settings::about(ui, |ui| self.updater.ui(ui));
                 });
             }
         }

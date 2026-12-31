@@ -104,7 +104,7 @@
       "env": {
         "OXI_TASKMGR_TAB": "timeline",
         "OXI_TASKMGR_TIMELINE_DEMO": "1",
-        "OXI_TASKMGR_SIZE": "560x700"
+        "OXI_TASKMGR_SIZE": "560x660"
       },
       "settle": 8
     },
@@ -112,7 +112,65 @@
       "name": "settings-narrow",
       "env": {
         "OXI_TASKMGR_TAB": "settings",
-        "OXI_TASKMGR_SIZE": "560x700"
+        "OXI_TASKMGR_SIZE": "560x660"
+      }
+    },
+    {
+      "name": "processes-narrow",
+      "env": {
+        "OXI_TASKMGR_TAB": "processes",
+        "OXI_TASKMGR_SIZE": "560x660"
+      }
+    },
+    {
+      "name": "performance-narrow",
+      "env": {
+        "OXI_TASKMGR_TAB": "performance",
+        "OXI_TASKMGR_SIZE": "560x660"
+      }
+    },
+    {
+      "name": "details-narrow",
+      "env": {
+        "OXI_TASKMGR_TAB": "details",
+        "OXI_TASKMGR_SIZE": "560x660"
+      }
+    },
+    {
+      "name": "services-narrow",
+      "env": {
+        "OXI_TASKMGR_TAB": "services",
+        "OXI_TASKMGR_SIZE": "560x660"
+      }
+    },
+    {
+      "name": "processes-dark",
+      "env": {
+        "OXI_TASKMGR_TAB": "processes",
+        "OXI_TASKMGR_THEME": "dark"
+      }
+    },
+    {
+      "name": "performance-dark",
+      "env": {
+        "OXI_TASKMGR_TAB": "performance",
+        "OXI_TASKMGR_THEME": "dark"
+      }
+    },
+    {
+      "name": "timeline-dark",
+      "env": {
+        "OXI_TASKMGR_TAB": "timeline",
+        "OXI_TASKMGR_TIMELINE_DEMO": "1",
+        "OXI_TASKMGR_THEME": "dark"
+      },
+      "settle": 8
+    },
+    {
+      "name": "settings-dark",
+      "env": {
+        "OXI_TASKMGR_TAB": "settings",
+        "OXI_TASKMGR_THEME": "dark"
       }
     },
     {

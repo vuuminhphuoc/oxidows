@@ -3,11 +3,13 @@
 //! in memory while the page is open; the apps of a moment or range are read from the files on a
 //! worker thread, so dragging over a month never holds up a frame.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{
-    Align2, Color32, FontId, Mesh, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, FontId, Galley, Mesh, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2,
+    vec2,
 };
 use taskmgr_core::timeline::view::{self, Answer, AppUse, Busy, Gap, Query};
 use taskmgr_core::timeline::{AppDef, AppMinute, DAY, Level, Metric, SysMinute, clock, day_label, demo, relative_day};
@@ -374,7 +376,7 @@ impl State {
 
     /// A gap ends when the next minute recorded begins, as its label in the chart says.
     fn when_gap(&self, g: &Gap) -> String {
-        self.when_range(g.from, g.to + 1)
+        self.when_range(g.start, g.end + 1)
     }
 
     fn set_metric(&mut self, m: Metric) {
@@ -554,20 +556,28 @@ impl State {
                 let app = app.as_ref().map(|a| format!(", {a}")).unwrap_or_default();
                 (time, format!("{} {:.0}%{app}", b.metric.label(), b.level))
             };
-            let mut rest = Vec::new();
-            for (b, app) in &self.busy {
-                let (time, what) = text(b, app);
+            // The worst of them that fit, in the order of the chart; the others are in a menu.
+            let chips = self.busy.iter().map(|(b, app)| (*b, Chip::new(ui, text(b, app)))).collect::<Vec<_>>();
+            let gap = ui.spacing().item_spacing.x;
+            let widths = chips.iter().map(|(_, c)| c.width() + gap);
+            let mut chips = chips.iter().collect::<Vec<_>>();
+            let mut rest = chips.split_off(fitting(widths, ui.available_width(), 64.0));
+            chips.sort_by_key(|(b, _)| b.from);
+            rest.sort_by_key(|(b, _)| b.from);
+            let none = chips.is_empty();
+            for (b, c) in chips {
                 let on = matches!(self.selection, Selection::Moment(m) if (b.from..=b.to).contains(&m));
-                // Room for "3 more" after it.
-                if !rest.is_empty() || !chip(ui, &time, &what, on, 64.0, || pick = Some(*b)) {
-                    rest.push((*b, format!("{time}  {what}")));
+                if c.show(ui, on) {
+                    pick = Some(*b);
                 }
             }
             if !rest.is_empty() {
-                let label = RichText::new(format!("{} more", rest.len())).color(p.accent);
+                let label = if none { "to choose from" } else { "more" };
+                let label = RichText::new(format!("{} {label}", rest.len())).color(p.accent);
                 ui.menu_button(label, |ui| {
-                    for (b, t) in &rest {
-                        if ui_common::MenuItem::new(t).ui(ui).clicked() {
+                    for (b, c) in &rest {
+                        let text = format!("{}  {}", c.time.text(), c.what.text());
+                        if ui_common::MenuItem::new(&text).ui(ui).clicked() {
                             pick = Some(*b);
                             ui.close();
                         }
@@ -635,7 +645,9 @@ impl State {
                 if let Some(l) = view::total(&self.rows, a, a).map(|m| self.metric.of(&m)) {
                     painter.circle_filled(pos2(x, y_of(rect, l.avg, max)), 4.0, p.text);
                 }
-                tag = Some((x, clock(self.local(a))));
+                let time = clock(self.local(a));
+                let day = (self.span > DAY).then(|| day_label(self.local(a)));
+                tag = Some((x, day.map_or(time.clone(), |d| format!("{d}, {time}"))));
             } else {
                 let r = Rect::from_x_y_ranges(scale.left_of(a)..=scale.left_of(b + 1), rect.y_range());
                 painter.rect_filled(r, 0.0, p.accent.gamma_multiply(0.18));
@@ -675,18 +687,20 @@ impl State {
             painter.rect_filled(bar, 2.0, p.warning);
         }
         let y = rect.bottom() + 3.0;
-        for (m, text) in &ticks {
-            let x = scale.left_of(*m);
-            if tag.as_ref().is_some_and(|(t, _)| (x - t).abs() < 46.0) || x + 40.0 > rect.right() {
-                continue;
-            }
-            painter.text(pos2(x, y), Align2::LEFT_TOP, text, small.clone(), p.text_secondary);
-        }
-        if let Some((x, text)) = tag {
+        let tag = tag.map(|(x, text)| {
             let g = painter.layout_no_wrap(text, FontId::proportional(11.5), p.content);
             let half = g.size().x / 2.0 + 6.0;
             let x = x.clamp(rect.left() + half, rect.right() - half);
-            let r = Rect::from_center_size(pos2(x, y + 8.0), vec2(half * 2.0, 16.0));
+            (Rect::from_center_size(pos2(x, y + 8.0), vec2(half * 2.0, 16.0)), g)
+        });
+        for (m, text) in &ticks {
+            let g = painter.layout_no_wrap(text.clone(), small.clone(), p.text_secondary);
+            let at = Rect::from_min_size(pos2(scale.left_of(*m), y), g.size());
+            if at.right() <= rect.right() && !tag.as_ref().is_some_and(|(r, _)| r.expand(6.0).intersects(at)) {
+                painter.galley(at.min, g, p.text_secondary);
+            }
+        }
+        if let Some((r, g)) = tag {
             painter.rect_filled(r, 4.0, p.text);
             painter.galley(r.center() - g.size() / 2.0, g, p.content);
         }
@@ -783,16 +797,19 @@ impl State {
         let p = Palette::of(ui);
         let r = Rect::from_x_y_ranges(x0..=x1, scale.rect.y_range()).intersect(scale.rect);
         let painter = ui.painter_at(r);
-        painter.rect_filled(r, 0.0, p.hover);
-        let name = painter.layout_no_wrap(g.kind.label().into(), FontId::proportional(12.0), p.text_secondary);
-        let times = format!("{} to {}", clock(self.local(g.from)), clock(self.local(g.to + 1)));
+        // The time before the first minute kept is no event: it stays in the background.
+        let no_data = g.kind == view::GapKind::NoData;
+        painter.rect_filled(r, 0.0, if no_data { p.hover.gamma_multiply(0.5) } else { p.hover });
+        let font = FontId::proportional(if no_data { 11.0 } else { 12.0 });
+        let name = painter.layout_no_wrap(g.kind.label().into(), font, p.text_secondary);
+        let times = format!("{} to {}", clock(self.local(g.start)), clock(self.local(g.end + 1)));
         let times = painter.layout_no_wrap(times, FontId::proportional(11.0), p.text_secondary);
         let w = name.size().x.max(times.size().x);
         if r.width() < w + 12.0 || r.height() < 60.0 {
             return;
         }
         // Times only make sense for a gap within a day or so.
-        let two = g.to - g.from < DAY && g.kind != view::GapKind::NoData;
+        let two = g.end - g.start < DAY && !no_data;
         let size = vec2(w + 12.0, name.size().y + if two { times.size().y } else { 0.0 } + 6.0);
         let back = Rect::from_center_size(r.center(), size);
         painter.galley(pos2(back.center().x - name.size().x / 2.0, back.top() + 3.0), name.clone(), p.text_secondary);
@@ -1099,7 +1116,7 @@ fn fit_columns(cols: &mut Vec<Col>, keep: Col, room: f32, gap: f32) {
 }
 
 /// `text` on one line, shortened with "…" to `width`.
-fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.painter().layout_job(job)
@@ -1296,38 +1313,60 @@ fn tile(ui: &mut Ui, w: f32, m: Metric, value: &str, sub: &str, on: bool) -> Res
     resp.on_hover_text(format!("{}: {value}, {sub}", m.label()))
 }
 
-/// A busy period as a button. Returns false, drawing nothing, when it does not fit with `keep`
-/// points to spare.
-fn chip(ui: &mut Ui, time: &str, what: &str, on: bool, keep: f32, clicked: impl FnOnce()) -> bool {
-    let p = Palette::of(ui);
-    let time = ui.painter().layout_no_wrap(time.to_string(), semibold(12.5), p.text);
-    let what = ui.painter().layout_no_wrap(what.to_string(), FontId::proportional(12.5), p.text);
-    let size = vec2(9.0 + 3.0 + 6.0 + time.size().x + 6.0 + what.size().x + 9.0, 26.0);
-    if size.x + keep > ui.available_width() {
-        return false;
+/// How many of `widths` fit in `room`: all of them, or as many as leave `more` for a button after them.
+fn fitting(widths: impl Iterator<Item = f32> + Clone, room: f32, more: f32) -> usize {
+    if widths.clone().sum::<f32>() <= room {
+        return widths.count();
     }
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if on {
-        p.selected
-    } else if resp.hovered() {
-        p.hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 13.0, fill);
-    painter.rect_stroke(rect, 13.0, Stroke::new(1.0, if on { p.accent } else { p.divider }), StrokeKind::Inside);
-    let mark = Rect::from_center_size(pos2(rect.left() + 10.5, rect.center().y), vec2(3.0, 12.0));
-    painter.rect_filled(mark, 1.5, p.warning);
-    let x = rect.left() + 18.0;
-    let y = |h: f32| rect.center().y - h / 2.0;
-    let x2 = x + time.size().x + 6.0;
-    painter.galley(pos2(x, y(time.size().y)), time, p.text);
-    painter.galley(pos2(x2, y(what.size().y)), what, p.text);
-    if resp.on_hover_text("Go to this moment").clicked() {
-        clicked();
+    let mut left = room - more;
+    widths
+        .take_while(|w| {
+            left -= w;
+            left >= 0.0
+        })
+        .count()
+}
+
+/// A busy period as a button: its time, and what was busy.
+struct Chip {
+    time: Arc<Galley>,
+    what: Arc<Galley>,
+}
+
+impl Chip {
+    fn new(ui: &Ui, (time, what): (String, String)) -> Self {
+        let color = Palette::of(ui).text;
+        let galley = |text, font| ui.painter().layout_no_wrap(text, font, color);
+        Self { time: galley(time, semibold(12.5)), what: galley(what, FontId::proportional(12.5)) }
     }
-    true
+
+    fn width(&self) -> f32 {
+        9.0 + 3.0 + 6.0 + self.time.size().x + 6.0 + self.what.size().x + 9.0
+    }
+
+    /// Returns true when it is clicked.
+    fn show(&self, ui: &mut Ui, on: bool) -> bool {
+        let p = Palette::of(ui);
+        let (rect, resp) = ui.allocate_exact_size(vec2(self.width(), 26.0), Sense::click());
+        let fill = if on {
+            p.selected
+        } else if resp.hovered() {
+            p.hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 13.0, fill);
+        painter.rect_stroke(rect, 13.0, Stroke::new(1.0, if on { p.accent } else { p.divider }), StrokeKind::Inside);
+        let mark = Rect::from_center_size(pos2(rect.left() + 10.5, rect.center().y), vec2(3.0, 12.0));
+        painter.rect_filled(mark, 1.5, p.warning);
+        let mut x = rect.left() + 18.0;
+        for g in [&self.time, &self.what] {
+            painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), p.text);
+            x += g.size().x + 6.0;
+        }
+        resp.on_hover_text("Go to this moment").clicked()
+    }
 }
 
 /// A row of choices in one frame. Returns the one clicked.
@@ -1361,6 +1400,12 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], on: Option<usize>) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chips_that_fit() {
+        let fit = |room| fitting([100.0, 50.0, 80.0].into_iter(), room, 64.0);
+        assert_eq!((fit(230.0), fit(229.0), fit(214.0), fit(213.0), fit(100.0)), (3, 2, 2, 1, 0));
+    }
 
     #[test]
     fn column_keys() {

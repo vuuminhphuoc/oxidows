@@ -16,13 +16,13 @@ as the feature.
 | Search box at the top (name, publisher or PID), applies to every list page | done | |
 | Per-page command bar | done | |
 | No status bar; messages in an info bar | done | |
-| Settings: default start page, update speed, always on top | done | |
+| Settings: default start page, update speed, always on top | done | in groups, a switch for each setting that is on or off; a click anywhere on its row turns it over |
 | Settings: theme (light / dark / system) | done | |
 | Settings: other options | done | Show full account name, Show history for all processes, Ask me before applying Efficiency mode |
 | Settings: hide when minimized | done | the tray icon brings the window back |
 | Settings: minimize on use | done | after Switch to |
 | Settings persisted between runs | done | `%APPDATA%\oxidows\taskmgr.ini` |
-| Replace Ctrl+Shift+Esc / taskmgr.exe | done | Settings > Default app: IFEO `Debugger`, asks for admin (UAC) itself; restore gives back Task Manager or the tool that had it; `--restore-default`; `taskmgr /startup` opens Startup |
+| Replace Ctrl+Shift+Esc / taskmgr.exe | done | Settings > System: IFEO `Debugger`, asks for admin (UAC) itself; restore gives back Task Manager or the tool that had it; `--restore-default`; `taskmgr /startup` opens Startup |
 | One instance: starting it again brings the open window forward | done | named mutex; also from a non-elevated start to an elevated window, and out of the tray; Run as administrator waits for the old one |
 | Notification-area icon with CPU usage | done | left click shows, right click Show / Exit |
 | Keyboard navigation in every table | done | Arrow Up/Down, Page Up/Down, Home/End, type-ahead (900 ms wrapping), Enter toggles apps in Processes, Delete ends task in Processes and Details |
@@ -35,8 +35,9 @@ as the feature.
 | --- | --- | --- |
 | No zebra stripes; hover fill on every table (App history included) | done | Heat-map cells (CPU, Memory, Disk, Network, GPU) preserve row hover highlight |
 | Arrow pointer over column headers (no hand) | done | |
-| Title-bar search box, per-page command bar, no status bar | done | |
-| Keyboard focus ring on table rows | won't | No shared table wrapper in ui-common (pages construct TableBuilder directly) |
+| Search box and per-page commands, no status bar | done | in one row with the page title; the commands are icons only in a narrow window |
+| Own look: content on cards, one color per resource on every page, zeros dimmed | done | not in Windows; light and dark, contrast unit-tested; File Explorer keeps the Windows 11 palette |
+| Keyboard focus ring on table rows | won't | The selected row is the one the keys act on |
 | Faded hover backgrounds (command buttons, menus, view toggles, sort headers, nav items, performance list items) | 🟡 | `ui_common::motion::fade` over 0.10 s; lerp(none, hover, fade); disabled when `OXI_NO_ANIM` set; pure logic unit-tested, live window GUI not yet verified |
 | Navigation indicator sliding animation | 🟡 | Slides blue bar y position and height to newly selected item over 0.15 s (ease-out); live window GUI not yet verified |
 | Navigation pane collapse/expand width animation | 🟡 | Hamburger button animates width between 52 px and 200 px over 0.15 s; live window GUI not yet verified |
