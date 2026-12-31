@@ -372,7 +372,8 @@ impl State {
         }
         let (value, ring, max) = self.fps.entry(snap);
         entries.push(Entry { res: Res::Fps, title: "FPS".into(), value, ring, max, color: colors.fps });
-        if !entries.iter().any(|e| e.res == self.selected) {
+        // The first readings do not have every device yet; the one asked for may still come.
+        if snap.history.cpu.len() > 3 && !entries.iter().any(|e| e.res == self.selected) {
             self.selected = Res::Cpu;
         }
 
@@ -419,7 +420,9 @@ impl State {
         let net_max = |rx: &Ring, tx: &Ring| rx.max().max(tx.max()).max(1024.0);
         let disk_max = h.disk_bps.max().max(1024.0 * 1024.0);
         {
+            // The scroll bar has its own room at the right.
             let w = ui.available_width() - 8.0;
+            ui.set_max_width(w);
             let big = if graph_only {
                 Vec2::new(w, (avail_h - 40.0).max(180.0))
             } else {
@@ -1112,26 +1115,31 @@ pub fn stats(ui: &mut Ui, items: &[(&str, String)]) -> String {
     let p = Palette::of(ui);
     let width = ui.available_width();
     let gap = if width < 400.0 { 12.0 } else { 24.0 };
-    let columns = |least: f32, most: usize| (((width + gap) / (least + gap)) as usize).clamp(1, most);
-    let (main, more) = items.split_at(items.len().min(6));
-    in_columns(ui, main, columns(100.0, 3), gap, |ui, i, (name, value)| {
+    let cell = |n: usize| (width - gap * (n - 1) as f32) / n as f32;
+    let font = |i: usize| if i < 2 { theme::semibold(18.0) } else { egui::FontId::proportional(15.0) };
+    let long = |ui: &Ui, i: usize| ui.painter().layout_no_wrap(items[i].1.clone(), font(i), p.text).size().x.max(100.0);
+    // An address (IPv6) would leave room for one column only: from there on it is all a list.
+    let first = (0..items.len().min(6)).take_while(|i| long(ui, *i) <= 200.0).count();
+    let widest = (0..first).map(|i| long(ui, i)).fold(0.0, f32::max);
+    let n = if cell(3) >= widest { 3 } else { 1 + usize::from(cell(2) >= widest) };
+    let (main, more) = items.split_at(first);
+    in_columns(ui, main, n, gap, |ui, i, (name, value)| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.label(RichText::new(*name).small().color(p.text_secondary));
-        let font = if i < 2 { theme::semibold(18.0) } else { egui::FontId::proportional(15.0) };
-        ui.add(egui::Label::new(RichText::new(value).font(font)).truncate());
+        ui.label(RichText::new(value).font(font(i)));
         ui.add_space(6.0);
     });
-    if !more.is_empty() {
+    if !main.is_empty() && !more.is_empty() {
         ui.separator();
-        in_columns(ui, more, columns(200.0, 2), gap, |ui, _, (name, value)| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(*name).color(p.text_secondary));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(value).truncate());
-                });
+    }
+    in_columns(ui, more, if cell(2) >= 200.0 { 2 } else { 1 }, gap, |ui, _, (name, value)| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(*name).color(p.text_secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(value).wrap());
             });
         });
-    }
+    });
     items.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
 }
 

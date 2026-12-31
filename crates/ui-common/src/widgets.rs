@@ -194,11 +194,6 @@ pub fn command_separator(ui: &mut Ui) {
     ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, p.divider));
 }
 
-/// The title at the top of a page ("Processes", "Settings"), Segoe UI Semibold 20 px.
-pub fn page_title(ui: &mut Ui, title: &str) -> Response {
-    ui.label(egui::RichText::new(title).text_style(egui::TextStyle::Heading))
-}
-
 /// A secondary-text label, e.g. a hint or a unit.
 pub fn secondary(ui: &mut Ui, text: impl Into<String>) -> Response {
     let c = Palette::of(ui).text_secondary;

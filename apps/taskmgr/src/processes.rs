@@ -149,7 +149,7 @@ impl PCol {
             PCol::Memory | PCol::Disk | PCol::Network => Width::Exact(76.0),
             PCol::Gpu => Width::Exact(48.0),
             PCol::Power => Width::Exact(92.0),
-            PCol::PowerTrend => Width::Exact(124.0),
+            PCol::PowerTrend => Width::Exact(130.0),
             PCol::Type => Width::Clip(120.0),
             PCol::ProcessName => Width::Clip(150.0),
             PCol::CommandLine => Width::Clip(260.0),

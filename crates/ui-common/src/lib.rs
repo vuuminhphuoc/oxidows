@@ -14,7 +14,7 @@ pub mod theme;
 pub mod update;
 mod widgets;
 
-pub use fonts::{ICONS, SEMIBOLD, ensure_glyphs, has_icon_font};
+pub use fonts::{ICONS, ensure_glyphs, has_icon_font};
 pub use icons::{ICON_SIZE, Icon};
 pub use menu::{MENU_ROW_HEIGHT, MenuIcon, MenuItem, ViewIcon, menu_check, menu_heading, menu_item};
 pub use renderer::{Renderer, choose as choose_renderer, relaunch_with};

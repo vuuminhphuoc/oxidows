@@ -72,7 +72,7 @@ impl Col {
     /// The width of the column; of Name, the least it needs.
     fn width(self) -> f32 {
         match self {
-            Col::Name => 110.0,
+            Col::Name => 96.0,
             Col::Trend => 64.0,
             Col::Cpu => 44.0,
             Col::Peak => 60.0,
@@ -1270,8 +1270,8 @@ fn nice_max(v: f32) -> f32 {
 /// One figure of the chosen moment: the resource in its colour and how much of it was used. The
 /// rest of what is known is in the hint.
 fn tile(ui: &mut Ui, w: f32, m: Metric, value: &str, sub: &str, on: bool) -> Response {
-    // Too narrow for one line: the figure goes below the name.
-    let stacked = w < 120.0;
+    // Too narrow for "Network" and "123.4 Mbps" on one line: the figure goes below the name.
+    let stacked = w < 152.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, if stacked { 44.0 } else { 34.0 }), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -1373,13 +1373,13 @@ mod tests {
     fn narrow_windows_keep_every_column_reachable() {
         let fit = |network: bool, room: f32| {
             let mut v: Vec<Col> = Col::ALL.into_iter().filter(|c| *c != Col::Network || network).collect();
-            fit_columns(&mut v, Col::Network, room, 8.0);
+            fit_columns(&mut v, Col::Network, room, table::GAP);
             v
         };
         assert_eq!(fit(false, 600.0).len(), 7);
-        // The narrowest window (560 px) leaves about 480.
-        assert_eq!(fit(false, 480.0), [Col::Name, Col::Cpu, Col::Peak, Col::Memory, Col::Disk, Col::Gpu]);
-        assert_eq!(fit(true, 480.0), [Col::Name, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu]);
+        // What the narrowest window (560 px) leaves.
+        assert_eq!(fit(false, 478.0), [Col::Name, Col::Cpu, Col::Peak, Col::Memory, Col::Disk, Col::Gpu]);
+        assert_eq!(fit(true, 478.0), [Col::Name, Col::Cpu, Col::Memory, Col::Disk, Col::Network, Col::Gpu]);
         assert_eq!(fit(true, 700.0).len(), 8);
         // The column of the chosen figure is never the one to go.
         assert!(fit(true, 100.0).contains(&Col::Network));

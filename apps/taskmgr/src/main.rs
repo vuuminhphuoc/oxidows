@@ -662,6 +662,8 @@ impl App {
         let r = ui.add_sized(
             egui::vec2(width, 30.0),
             egui::TextEdit::singleline(&mut self.search)
+                // The same on every page, or the focus is lost when typing leaves Settings.
+                .id(egui::Id::new("search"))
                 .prefix(ui_common::Icon::Search.sized(14.0).color(p.text_secondary))
                 .margin(egui::Margin::symmetric(8, 0))
                 .vertical_align(egui::Align::Center)

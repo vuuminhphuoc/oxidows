@@ -278,7 +278,7 @@ impl State {
                     scroll_to = Some(new_i);
                 }
                 let cols = self.columns.clone();
-                let mut widths = vec![Width::Exact(110.0); cols.len()];
+                let mut widths = vec![Width::Exact(120.0); cols.len()];
                 widths[0] = Width::Fill(220.0);
                 table::show(ui, "history", &widths, table::HEAD, scroll_to, |t| {
                     t.header(table::HEAD, |mut hd| {

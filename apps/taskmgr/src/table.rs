@@ -197,7 +197,8 @@ pub fn name(ui: &mut Ui, name: &str, count: Option<usize>) -> Response {
     });
     let r = ui.scope(|ui| {
         ui.set_max_width((ui.available_width() - taken).max(0.0));
-        ui.label(name)
+        // Callers add a hint that has the whole name; egui's own would stand above it.
+        ui.add(egui::Label::new(name).show_tooltip_when_elided(false))
     });
     if let Some(n) = count {
         ui.label(RichText::new(n).color(color));
