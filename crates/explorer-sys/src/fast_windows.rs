@@ -13,7 +13,9 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use explorer_core::fastops::{MIN_FILES, has_same_names, is_plain_drive_path, is_same_or_inside, sid_text};
+use explorer_core::fastops::{
+    MIN_FILES, has_same_names, is_plain_drive_path, is_same_or_inside, loses_its_ending, sid_text,
+};
 use explorer_core::{format_bytes, group_thousands};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::{
@@ -534,9 +536,9 @@ fn perform(job: &Job, plan: &Plan, monitor: fastops::Monitor<'_>) -> (bool, Outc
             (out.cancelled, out)
         }
         (None, None) => {
-            let cancelled = fastops::delete(plan, threads, monitor);
+            let out = fastops::delete(plan, threads, monitor);
             notify(&plain(&job.base));
-            (cancelled, Outcome::default())
+            (out.cancelled, out)
         }
     }
 }
@@ -610,7 +612,8 @@ pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> Option<
         // Read again: the question may have stood there for a while.
         match read(&job, &rules) {
             Ok(p) => p,
-            Err(_) => return Some(crate::windows::shell_delete_confirmed(sources)),
+            // Windows gets the folders whole, so it asks for itself: a lot may have changed.
+            Err(_) => return Some(crate::windows::shell_file_op(op, sources, None, true)),
         }
     } else {
         read(&job, &rules).ok()?
@@ -621,29 +624,112 @@ pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> Option<
     if cancelled {
         return Some(Ok(false));
     }
-    Some(finish(op, sources, left))
+    Some(finish(op, sources, &plan, left, true))
 }
 
 /// Hands what is left to Windows, which says what is wrong and offers to retry or skip.
-fn finish(op: FileOp, sources: &[PathBuf], left: Outcome) -> io::Result<bool> {
-    if op != FileOp::Copy {
-        let still: Vec<PathBuf> = sources.iter().filter(|s| crate::stat(&exact(s)).is_some()).cloned().collect();
-        return match op {
-            _ if still.is_empty() => Ok(true),
-            FileOp::Delete => crate::windows::shell_delete_confirmed(&still),
-            _ => crate::windows::shell_file_op(op, &still, None, true),
-        };
+fn finish(op: FileOp, sources: &[PathBuf], plan: &Plan, left: Outcome, interactive: bool) -> io::Result<bool> {
+    match op {
+        FileOp::Delete => finish_delete(plan, &left.undeleted, interactive),
+        FileOp::Copy => finish_copy(left, interactive),
+        // Whatever is in these by now goes to the bin with them, and can be put back.
+        FileOp::Recycle | FileOp::Move => {
+            let still = sources.iter().filter(|s| crate::stat(&exact(s)).is_some()).cloned().collect();
+            let (still, odd) = for_shell(still);
+            Ok(crate::windows::shell_file_op(op, &still, None, interactive)? && none_left(&odd)?)
+        }
     }
-    let mut all = true;
-    for (from, into) in &left.dirs_left {
-        all &= crate::windows::shell_file_op(FileOp::Copy, &[plain(from)], Some(&plain(into)), true)?;
+}
+
+/// The yes was for what was in the folders when they were read. So Windows gets the files of that
+/// list that would not go, one by one, and never a folder: it would take along, for good and
+/// without a word, whatever has been saved there since.
+fn finish_delete(plan: &Plan, undeleted: &[PathBuf], interactive: bool) -> io::Result<bool> {
+    let still = undeleted.iter().filter(|f| match crate::stat(f) {
+        Some(e) => !e.is_dir,
+        None => !fastops::is_gone(f, &plan.base),
+    });
+    let (files, odd) = for_shell(still.map(|f| plain(f)).collect());
+    if !files.is_empty() {
+        let done = crate::windows::shell_delete_confirmed(&files, interactive);
+        fastops::remove_emptied(plan);
+        if !done? {
+            return Ok(false);
+        }
     }
-    if !left.files_left.is_empty() {
-        let (from, to): (Vec<PathBuf>, Vec<PathBuf>) =
-            left.files_left.iter().map(|(f, t)| (plain(f), plain(t))).unzip();
-        all &= crate::windows::shell_copy_each(&from, &to)?;
+    none_left(&odd)?;
+    let mut folders = fastops::empty_folders_left(plan);
+    if folders.is_empty() {
+        return Ok(true);
     }
-    Ok(all)
+    // A program that watches a folder may need a moment to let go of it.
+    std::thread::sleep(Duration::from_millis(200));
+    fastops::remove_emptied(plan);
+    folders.retain(|f| crate::stat(f).is_some());
+    let (folders, odd) = for_shell(folders.iter().map(|f| plain(f)).collect());
+    // Asks once more, so nothing that turns up in one now is lost either.
+    Ok(crate::windows::shell_delete_folders(&folders, interactive)? && none_left(&odd)?)
+}
+
+/// One item that fails does not keep the others from being offered; a cancel does.
+fn finish_copy(left: Outcome, interactive: bool) -> io::Result<bool> {
+    let takes = |(f, t): &(PathBuf, PathBuf)| shell_takes(f) && shell_takes(t);
+    let pairs = |of: &[(PathBuf, PathBuf)]| of.iter().map(|(f, t)| (plain(f), plain(t))).collect::<Vec<_>>();
+    let (dirs, mut odd): (Vec<_>, Vec<_>) = pairs(&left.dirs_left).into_iter().partition(takes);
+    // A temporary file may be gone since the selection was read. That is no reason to stop, but
+    // files that are out of reach with their folder were not copied, and Windows has to say so.
+    let files = pairs(&left.files_left).into_iter();
+    let files = files.filter(|(f, _)| !f.parent().is_some_and(|folder| fastops::is_gone(&exact(f), &exact(folder))));
+    let (files, odd_files): (Vec<_>, Vec<_>) = files.partition(takes);
+    odd.extend(odd_files);
+    // One question for all that goes to the same folder.
+    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for (from, into) in dirs {
+        match groups.iter_mut().find(|(g, _)| *g == into) {
+            Some((_, all)) => all.push(from),
+            None => groups.push((into, vec![from])),
+        }
+    }
+    let mut failed = None;
+    for (into, from) in groups {
+        match crate::windows::shell_file_op(FileOp::Copy, &from, Some(&into), interactive) {
+            Ok(false) => return Ok(false),
+            r => failed = failed.or(r.err()),
+        }
+    }
+    let (from, to): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().unzip();
+    match crate::windows::shell_copy_each(&from, &to, interactive) {
+        Ok(false) => return Ok(false),
+        r => failed = failed.or(r.err()),
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => none_left(&odd.into_iter().map(|(f, _)| f).collect::<Vec<_>>()),
+    }
+}
+
+/// Whether Windows' engine, which takes ordinary paths only, would find exactly this item.
+fn shell_takes(p: &Path) -> bool {
+    let p = p.to_string_lossy();
+    p.encode_utf16().count() < 260 && !loses_its_ending(&p)
+}
+
+/// Those Windows' engine can be given, and those it can't.
+fn for_shell(items: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    items.into_iter().partition(|p| shell_takes(p))
+}
+
+/// An error that names what could be neither handled here nor given to Windows.
+fn none_left(odd: &[PathBuf]) -> io::Result<bool> {
+    match odd {
+        [] => Ok(true),
+        [one] => Err(io::Error::other(format!("{} is in use or protected and was left as it is", one.display()))),
+        [first, rest @ ..] => Err(io::Error::other(format!(
+            "{} and {} more are in use or protected and were left as they are",
+            first.display(),
+            group_thousands(rest.len() as u64)
+        ))),
+    }
 }
 
 /// The question Shift+Delete asks.
@@ -768,6 +854,22 @@ pub fn run_quietly(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, rules: 
     let job = check(op, sources, dest, rules)?;
     let plan = read(&job, rules)?;
     Ok(perform(&job, &plan, &mut |_| Flow::Go).1)
+}
+
+/// The whole quick way without any window, for tests: `meanwhile` runs after the work and before
+/// what is left goes to Windows.
+pub fn run_to_the_end(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    rules: &Rules,
+    meanwhile: impl FnOnce(),
+) -> Result<io::Result<bool>, Refused> {
+    let job = check(op, sources, dest, rules)?;
+    let plan = read(&job, rules)?;
+    let (_, left) = perform(&job, &plan, &mut |_| Flow::Go);
+    meanwhile();
+    Ok(finish(op, sources, &plan, left, false))
 }
 
 /// What stands in the way of the quick way on this PC, for the test log.

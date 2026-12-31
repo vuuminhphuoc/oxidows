@@ -40,6 +40,14 @@ fn looks_like_short_name(name: &str) -> bool {
         })
 }
 
+/// Whether an ordinary Windows path to `p` reaches something else: Windows drops a dot at the end
+/// of any name in it, and dots and spaces at the end of the last one. "Studio Inc." made by another
+/// system would become its neighbour "Studio Inc".
+pub fn loses_its_ending(p: &str) -> bool {
+    let p = p.trim_end_matches(['\\', '/']);
+    p.ends_with(' ') || p.split(['\\', '/']).any(|name| name.ends_with('.') && !matches!(name, "." | ".."))
+}
+
 /// `child` is `parent` or inside it, ignoring case.
 pub fn is_same_or_inside(child: &Path, parent: &Path) -> bool {
     let (c, p) = (path_key_with(child, true), path_key_with(parent, true));
@@ -169,6 +177,18 @@ mod tests {
         let v = |s: &[&str]| s.iter().map(PathBuf::from).collect::<Vec<_>>();
         assert!(has_same_names(&v(&["/x/Read.me", "/y/read.ME"])));
         assert!(!has_same_names(&v(&["/x/a", "/x/b"])));
+    }
+
+    #[test]
+    fn names_windows_would_shorten() {
+        for p in [r"C:\x\Studio Inc.", r"C:\x\Studio Inc.\a.txt", r"C:\x\end ", r"C:\x\end. ", r"C:\x\Inc.\"] {
+            assert!(loses_its_ending(p), "{p}");
+        }
+        for p in
+            [r"C:\x\Studio Inc", r"C:\x y\a.txt", r"C:\x \a.txt", r"C:\", r"C:\x\.git", r"\\nas\share\a", r"C:\x\..\a"]
+        {
+            assert!(!loses_its_ending(p), "{p}");
+        }
     }
 
     #[test]

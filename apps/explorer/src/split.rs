@@ -1084,7 +1084,8 @@ impl App {
 
     /// Whether the split pane has the keyboard.
     pub fn split_active(&self) -> bool {
-        self.split.as_ref().is_some_and(|s| s.active)
+        // Quick look covers the pane: nobody means a file there that they can't see.
+        !self.quick && self.split.as_ref().is_some_and(|s| s.active)
     }
 
     /// The split pane shows a folder files can go into.
