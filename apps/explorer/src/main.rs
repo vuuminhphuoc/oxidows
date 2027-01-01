@@ -257,7 +257,7 @@ struct App {
     watch_cancel: Arc<AtomicBool>,
     /// A change was seen at this time; refresh once things settle (debounce bursts).
     changed_at: Option<Instant>,
-    ctrl_v_was_down: bool,
+    keyboard: keys::Keyboard,
     loading: bool,
     /// On refresh, keep showing the old listing until the first new batch arrives (no flicker).
     replace_on_next_batch: bool,
@@ -439,7 +439,7 @@ impl App {
             cancel: Arc::new(AtomicBool::new(false)),
             watch_cancel: Arc::new(AtomicBool::new(false)),
             changed_at: None,
-            ctrl_v_was_down: false,
+            keyboard: Default::default(),
             loading: false,
             replace_on_next_batch: false,
             list_error: None,
@@ -2610,13 +2610,22 @@ impl App {
         }
     }
 
+    /// Says that the keys of this frame did nothing.
+    fn ignore_keys(&mut self, inputs: &keys::Inputs) {
+        self.keyboard.ignored(inputs);
+        self.status = Some(keys::IGNORED.into());
+    }
+
     /// Keyboard shortcuts that apply when no text field has focus.
     fn handle_keys(&mut self, ui: &mut egui::Ui) {
         use egui::{Key, Modifiers};
         let text_focused = ui.ctx().memory(|m| m.focused().is_some());
         let alt = Modifiers::ALT;
         let ctrl = Modifiers::COMMAND;
-        let inputs = ui.input(keys::Inputs::of);
+        let inputs = ui.input(|i| self.keyboard.read(i, explorer_sys::ctrl_v_down()));
+        if inputs.new_key() && self.status.as_deref() == Some(keys::IGNORED) {
+            self.status = None;
+        }
 
         // These work everywhere, even while typing in the search box.
         let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8];
@@ -2673,7 +2682,7 @@ impl App {
                 if inputs.one_key() {
                     self.send_to_split(mv);
                 } else {
-                    self.status = Some(keys::IGNORED.into());
+                    self.ignore_keys(&inputs);
                 }
                 return;
             }
@@ -2724,9 +2733,6 @@ impl App {
         if newdir {
             self.begin_new_folder();
         }
-        let ctrl_v = explorer_sys::ctrl_v_down();
-        let paste_pressed = ctrl_v && !self.ctrl_v_was_down;
-        self.ctrl_v_was_down = ctrl_v;
         if text_focused {
             return;
         }
@@ -2735,12 +2741,12 @@ impl App {
             self.split_switch_pane();
             return;
         }
-        if paste_pressed {
+        if inputs.paste_pressed {
             if inputs.only_paste() {
                 let c = self.cur.clone();
                 self.paste_into(c);
             } else {
-                self.status = Some(keys::IGNORED.into());
+                self.ignore_keys(&inputs);
             }
         }
 
@@ -2756,7 +2762,7 @@ impl App {
             if !typing && !popup_open {
                 space = i.consume_key(Modifiers::NONE, Key::Space);
             }
-            let shift = i.modifiers.shift;
+            let shift = keys::move_shift(i);
             // In the icon views the arrows follow the grid (Left/Right too); in Details they
             // move up and down the list.
             let grid = self.grid_nav.as_ref().filter(|_| self.view_mode != ViewMode::Details && !on_home);
@@ -2826,7 +2832,7 @@ impl App {
                     // text paste there to avoid pasting twice.
                     egui::Event::Paste(_) if !cfg!(windows) => events.push("paste"),
                     egui::Event::Text(t) if space && t == " " => {}
-                    egui::Event::Text(t) if !i.modifiers.command => {
+                    egui::Event::Text(t) => {
                         let (buf, at) = &mut self.type_ahead;
                         if at.elapsed() > TYPE_AHEAD {
                             buf.clear();
@@ -2840,7 +2846,7 @@ impl App {
             }
         });
         if inputs.keep_safe(&mut events) {
-            self.status = Some(keys::IGNORED.into());
+            self.ignore_keys(&inputs);
         }
         if space {
             self.toggle_quick();
@@ -3008,6 +3014,8 @@ impl eframe::App for App {
 
         if self.dialog.is_none() {
             self.handle_keys(ui);
+        } else {
+            self.keyboard.skip();
         }
         self.update_view();
 

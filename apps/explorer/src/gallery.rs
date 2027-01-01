@@ -239,7 +239,7 @@ pub fn show(app: &mut App, ui: &mut Ui, action: &mut Option<Action>, shell_menus
                         if resp.double_clicked() {
                             *action = Some(Action::Open(global_pos));
                         } else if resp.clicked() {
-                            *action = Some(Action::Click(global_pos, resp.ctx.input(|i| i.modifiers)));
+                            *action = Some(Action::Click(global_pos, resp.ctx.input(crate::keys::click_modifiers)));
                         } else if resp.secondary_clicked() {
                             let shift = ui.input(|i| i.modifiers.shift);
                             *action = Some(if shell_menus && shift {

@@ -2080,7 +2080,7 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
                     } else if resp.double_clicked() {
                         action = Some(Action::Open(pos));
                     } else if resp.clicked() {
-                        action = Some(Action::Click(pos, resp.ctx.input(|i| i.modifiers)));
+                        action = Some(Action::Click(pos, resp.ctx.input(crate::keys::click_modifiers)));
                     } else if !is_renaming && resp.secondary_clicked() {
                         let shift = resp.ctx.input(|i| i.modifiers.shift);
                         action = Some(if shell_menus && shift {
@@ -2906,7 +2906,7 @@ fn home_file_table(
                 app.clear_selection();
             }
         } else if resp.clicked() {
-            app.click_row(pos, ui.input(|i| i.modifiers));
+            app.click_row(pos, ui.input(crate::keys::click_modifiers));
         } else if resp.secondary_clicked() {
             app.context_row(pos);
         }

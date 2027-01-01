@@ -516,7 +516,7 @@ pub fn show(
             } else if resp.double_clicked() {
                 *action = Some(Action::Open(pos));
             } else if resp.clicked() {
-                *action = Some(Action::Click(pos, resp.ctx.input(|i| i.modifiers)));
+                *action = Some(Action::Click(pos, resp.ctx.input(crate::keys::click_modifiers)));
             } else if !is_renaming && resp.secondary_clicked() {
                 let shift = resp.ctx.input(|i| i.modifiers.shift);
                 *action =

@@ -725,7 +725,7 @@ fn list_ui(app: &mut App, s: &mut Split, ui: &mut Ui, out: &mut Out) {
                     out.open = Some(pos);
                     out.activate = true;
                 } else if resp.clicked() {
-                    out.click = Some((pos, resp.ctx.input(|i| i.modifiers)));
+                    out.click = Some((pos, resp.ctx.input(crate::keys::click_modifiers)));
                     out.activate = true;
                 } else if !is_renaming && resp.secondary_clicked() {
                     out.context_select = Some(pos);
@@ -1191,30 +1191,27 @@ impl App {
             s.new_folder(self);
         }
         if (to_other || move_other) && !inputs.one_key() {
-            self.status = Some(crate::keys::IGNORED.into());
+            self.ignore_keys(inputs);
         } else if to_other {
             s.run(self, Cmd::CopyToOther, &ctx);
         } else if move_other {
             s.run(self, Cmd::MoveToOther, &ctx);
         }
-        let ctrl_v = explorer_sys::ctrl_v_down();
-        let paste_pressed = ctrl_v && !self.ctrl_v_was_down;
-        self.ctrl_v_was_down = ctrl_v;
         if text_focused || s.renaming.is_some() {
             self.split = Some(s);
             return;
         }
-        if paste_pressed && inputs.only_paste() {
+        if inputs.paste_pressed && inputs.only_paste() {
             s.run(self, Cmd::Paste, &ctx);
-        } else if paste_pressed {
-            self.status = Some(crate::keys::IGNORED.into());
+        } else if inputs.paste_pressed {
+            self.ignore_keys(inputs);
         }
         let n = s.view.len();
         let mut moved: Option<(usize, bool)> = None;
         let mut events: Vec<&'static str> = Vec::new();
         let popup_open = egui::Popup::is_any_open(&ctx);
         ui.input_mut(|i| {
-            let shift = i.modifiers.shift;
+            let shift = crate::keys::move_shift(i);
             for key in [Key::ArrowUp, Key::ArrowDown] {
                 if !i.key_pressed(key) || n == 0 || i.modifiers.alt {
                     continue;
@@ -1271,7 +1268,7 @@ impl App {
                     egui::Event::Copy if !events.contains(&"copypath") => events.push("copy"),
                     egui::Event::Cut => events.push("cut"),
                     egui::Event::Paste(_) if !cfg!(windows) => events.push("paste"),
-                    egui::Event::Text(t) if !i.modifiers.command && !i.modifiers.alt => {
+                    egui::Event::Text(t) if !i.modifiers.alt => {
                         let (buf, at) = &mut s.type_ahead;
                         if at.elapsed() > Duration::from_millis(900) {
                             buf.clear();
@@ -1285,7 +1282,7 @@ impl App {
             }
         });
         if inputs.keep_safe(&mut events) {
-            self.status = Some(crate::keys::IGNORED.into());
+            self.ignore_keys(inputs);
         }
         if let Some((pos, extend)) = moved {
             if extend {
