@@ -365,21 +365,13 @@ Add-Type -Namespace Dnd -Name Nt -MemberDefinition @'
 [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);
 '@
 function Click-At($x, $y) { Mouse-To $x $y; Start-Sleep -Milliseconds 120; Mouse-Down; Start-Sleep -Milliseconds 60; Mouse-Up }
-function Press-Key($vk, $with = 0) {
-    if ($with) { Key-Down $with }
-    Key-Down $vk; Start-Sleep -Milliseconds 40; Key-Up $vk
-    if ($with) { Key-Up $with }
-}
-function Copied-Name {
-    foreach ($try in 1..5) {
-        try { return @([Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object { Split-Path $_ -Leaf }) } catch { Start-Sleep -Milliseconds 100 }
-    }
-}
+function Press-Key($vk) { Key-Down $vk; Start-Sleep -Milliseconds 40; Key-Up $vk }
 $stall = Join-Path $root "stall"
 New-Item -ItemType Directory -Force -Path $stall | Out-Null
+$stallLog = Join-Path $OutDir "explorer-stall-stderr.txt"
 foreach ($n in "a", "b", "c") { "stall $n" | Set-Content (Join-Path $stall "stall-$n.txt") }
 "width=620`nheight=520`nmaximized=false`n" | Set-Content (Join-Path $cfgDir "explorer.ini")
-$p = Start-Process -FilePath $exePath -ArgumentList "`"$stall`"" -PassThru -RedirectStandardError (Join-Path $OutDir "explorer-stall-stderr.txt")
+$p = Start-Process -FilePath $exePath -ArgumentList "`"$stall`"" -PassThru -RedirectStandardError $stallLog
 $end = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $end -and $p.MainWindowHandle -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100; $p.Refresh() }
 Start-Sleep -Seconds 3
@@ -389,15 +381,19 @@ $hw = Oxi-Hwnd $p
 [Dnd.Win]::SetWindowPos($hw, [IntPtr]::new(-1), 0, 0, 0, 0, 0x0043) | Out-Null
 [Dnd.Win]::SetForegroundWindow($hw) | Out-Null
 Start-Sleep -Seconds 1
-# Which file is at which height: click, Ctrl+C, and see what was copied.
+# Which file is at which height: the app tells what a short drag takes along (see OXI_DND_DEBUG).
 $rows = @{}
 foreach ($y in 130..330 | Where-Object { $_ % 8 -eq 0 }) {
-    try { [Windows.Forms.Clipboard]::Clear() } catch { }
-    Click-At 330 $y; Start-Sleep -Milliseconds 250
-    Press-Key 0x43 0x11; Start-Sleep -Milliseconds 350
-    $name = Copied-Name
-    if (@($name).Count -eq 1 -and $name) { $rows["$name"] = @($rows["$name"]) + $y | Where-Object { $_ } }
+    $seen = @(Select-String -Path $stallLog -Pattern "drag_source").Count
+    Mouse-To 330 $y; Start-Sleep -Milliseconds 120
+    Mouse-Down; Start-Sleep -Milliseconds 120
+    Mouse-Glide 330 $y 370 $y 8
+    Start-Sleep -Milliseconds 200
+    Mouse-Up; Start-Sleep -Milliseconds 400
+    $new = @(Select-String -Path $stallLog -Pattern "drag_source" | Select-Object -Skip $seen)
+    if ($new -and $new[-1].Line -match "stall-[abc]\.txt") { $rows[$Matches[0]] = @($rows[$Matches[0]] | Where-Object { $_ }) + $y }
 }
+Shot "stall-rows"
 $rows.GetEnumerator() | ForEach-Object { Write-Host "  row: $($_.Key) at $($_.Value -join ',')" }
 $a = Join-Path $stall "stall-a.txt"; $b = Join-Path $stall "stall-b.txt"
 if (-not $rows["stall-a.txt"] -or -not $rows["stall-b.txt"]) {
