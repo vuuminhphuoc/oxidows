@@ -3,7 +3,7 @@
   End-to-end drag and drop check for oxi-explorer on a real desktop: a drag out of the file list
   into another program (a plain WinForms window), a drag from another program into the window, and
   drags between the two panes of the split view. Also what needs a real desktop: a click and Delete
-  while the app stalls, and a start with a zip file. The mouse is driven with real input events, so the system's own drag loop runs.
+  while the app stalls, Ctrl+Z after a paste, and a start with a zip file, also from a network share. The mouse is driven with real input events, so the system's own drag loop runs.
 
 .EXAMPLE
   ./scripts/dnd-test.ps1 -Exe target/release/oxi-explorer.exe -OutDir dnd
@@ -422,22 +422,96 @@ if (-not $rows["stall-sample-file-number-a.txt"] -or -not $rows["stall-sample-fi
 }
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
-# --- Started with a zip file: that file is shown, not the Home page -----------------------
+# --- A copy pasted into the same folder, and Ctrl+Z ----------------------------------------
+function Press-Ctrl($vk) {
+    Key-Down 0x11; Start-Sleep -Milliseconds 60
+    Key-Down $vk; Start-Sleep -Milliseconds 200; Key-Up $vk
+    Start-Sleep -Milliseconds 60; Key-Up 0x11
+}
+function Wait-Until([scriptblock] $what, $seconds = 10) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) { if (& $what) { return $true }; Start-Sleep -Milliseconds 200 }
+    return $false
+}
+$same = Join-Path $root "same"
+New-Item -ItemType Directory -Force -Path $same | Out-Null
+$orig = Join-Path $same "same-folder-sample-file.txt"
+"the original" | Set-Content $orig
+"width=620`nheight=520`nmaximized=false`n" | Set-Content (Join-Path $cfgDir "explorer.ini")
+$sameLog = Join-Path $OutDir "explorer-same-stderr.txt"
+$p = Start-Process -FilePath $exePath -ArgumentList "`"$same`"" -PassThru -RedirectStandardError $sameLog
+$end = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $end -and $p.MainWindowHandle -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+Start-Sleep -Seconds 3
+$hw = Oxi-Hwnd $p
+[Dnd.Win]::ShowWindow($hw, 9) | Out-Null
+[Dnd.Win]::MoveWindow($hw, 0, 0, $ow, $oh, $true) | Out-Null
+[Dnd.Win]::SetWindowPos($hw, [IntPtr]::new(-1), 0, 0, 0, 0, 0x0043) | Out-Null
+[Dnd.Win]::SetForegroundWindow($hw) | Out-Null
+Start-Sleep -Seconds 1
+# A click gives the window the keyboard; Home then selects the first row, the only file.
+Click-At 330 450; Start-Sleep -Milliseconds 400
+Press-Key 0x24; Start-Sleep -Milliseconds 400
+Press-Ctrl 0x43; Start-Sleep -Milliseconds 600
+function Copies { @(Get-ChildItem $same -File | Where-Object { $_.FullName -ne $orig }) }
+Press-Ctrl 0x56
+if (-not (Wait-Until { (Copies).Count -eq 1 })) {
+    $failures += "same folder: Ctrl+C and Ctrl+V made no copy"
+} else {
+    Start-Sleep -Seconds 1
+    Write-Host "same folder: pasted '$((Copies)[0].Name)'"
+    Press-Ctrl 0x5A
+    $gone = Wait-Until { (Copies).Count -eq 0 }
+    Write-Host "same folder: Ctrl+Z took the copy away = $gone, original there = $(Test-Path $orig)"
+    if (-not $gone) { $failures += "same folder: Ctrl+Z left the pasted copy"; Copies | Remove-Item }
+    # A copy that was worked on since is nobody's to take away.
+    Start-Sleep -Seconds 1
+    Press-Ctrl 0x56
+    if (-not (Wait-Until { (Copies).Count -eq 1 })) {
+        $failures += "same folder: the second Ctrl+V made no copy"
+    } else {
+        Start-Sleep -Seconds 1
+        "my own work" | Add-Content (Copies)[0].FullName
+        Start-Sleep -Seconds 1
+        Press-Ctrl 0x5A
+        Start-Sleep -Seconds 4
+        Write-Host "same folder: after an edit, Ctrl+Z left $((Copies).Count) copy"
+        if ((Copies).Count -ne 1) { $failures += "same folder: Ctrl+Z took a copy that was edited after the paste" }
+    }
+}
+Shot "same-folder"
+if (-not (Test-Path $orig) -or (Get-Content $orig) -ne "the original") { $failures += "same folder: the original was touched" }
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+# --- Started with a zip file: what is in it is shown, also from the network ----------------
 $zip = Join-Path $root "started with.zip"
 Compress-Archive -Path (Join-Path $src $names[0]) -DestinationPath $zip -Force
-$p = Start-Process -FilePath $exePath -ArgumentList "`"$zip`"" -PassThru -RedirectStandardError (Join-Path $OutDir "explorer-zip-stderr.txt")
-$title = ""
-$end = (Get-Date).AddSeconds(20)
-while ((Get-Date) -lt $end -and $title -notlike "started with*") {
-    Start-Sleep -Milliseconds 250
+net share "oxidnd=$root" "/grant:Everyone,FULL" | Out-Null
+$letter = @("X", "Y", "W", "V" | Where-Object { -not (Test-Path "${_}:\") })[0]
+net use "${letter}:" "\\localhost\oxidnd" /persistent:no | Out-Null
+$env:OXI_EXPLORER_TIMING = "1"
+foreach ($start in $zip, "\\localhost\oxidnd\started with.zip", "${letter}:\started with.zip") {
+    $zipLog = Join-Path $OutDir "explorer-zip-stderr.txt"
+    Remove-Item $zipLog -ErrorAction SilentlyContinue
+    if (-not (Test-Path $start)) { $failures += "started with a zip file: $start can't be read here"; continue }
+    $p = Start-Process -FilePath $exePath -ArgumentList "`"$start`"" -PassThru -RedirectStandardError $zipLog
+    Wait-Log $zipLog "first listing" 30 | Out-Null
+    Start-Sleep -Seconds 1
     $title = @([DndEnum]::Of([uint32]$p.Id) | ForEach-Object { ($_ -split '\|')[2] } | Where-Object { $_ -like "*File Explorer (oxidows)" })[0]
+    $listing = @(Get-Content $zipLog | Where-Object { $_ -match "first listing" })[0]
+    Write-Host "started with ${start}: title '$title', $listing"
+    Shot "started-with-zip"
+    # Its name in the title is not enough: the file that is in it must be listed.
+    if ($title -notlike "started with*" -or $listing -notmatch "first listing: 1 items") {
+        $failures += "started with ${start}: the window shows '$title', $listing"
+    }
+    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
 }
-Start-Sleep -Seconds 1
-Shot "started-with-zip"
-Write-Host "started with a zip file: title '$title'"
-if ($title -notlike "started with*") { $failures += "started with a zip file: the window shows '$title'" }
-Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+Remove-Item Env:OXI_EXPLORER_TIMING
+net use "${letter}:" /delete /y | Out-Null
+net share oxidnd /delete /y | Out-Null
 
 Get-Content $stderr -ErrorAction SilentlyContinue | Where-Object { $_ -match "dnd|drop target" } | Select-Object -Last 40 | ForEach-Object { Write-Host "  app: $_" }
 if ($failures) { $failures | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host "Drag and drop OK (list, drag out, drag in, split view, keys after a stall, started with a zip)"
+Write-Host "Drag and drop OK (list, drag out, drag in, split view, keys after a stall, Ctrl+Z in the same folder, started with a zip)"
