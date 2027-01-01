@@ -9,13 +9,15 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMIC_MASK_SHIFT_DOWN,
-    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DefSubclassProc, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3,
-    ILFree, IShellFolder, RemoveWindowSubclass, SHBindToParent, SHGetDesktopFolder, SetWindowSubclass,
+    BHID_DataObject, CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE,
+    CMIC_MASK_SHIFT_DOWN, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DefSubclassProc, GCS_VERBW, IContextMenu,
+    IContextMenu2, IContextMenu3, ILFree, IShellFolder, RemoveWindowSubclass, SHBindToParent, SHGetDesktopFolder,
+    SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, GetCursorPos, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
+    CreatePopupMenu, DeleteMenu, DestroyMenu, GMDI_USEDISABLED, GetCursorPos, GetMenuDefaultItem, GetMenuItemCount,
+    GetMenuItemID, HMENU, MF_BYPOSITION, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_DRAWITEM,
+    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
 use windows::core::{Interface, PCSTR, PCWSTR};
 
@@ -91,7 +93,16 @@ fn parse(paths: &[PathBuf]) -> io::Result<Pidls> {
     Ok(out)
 }
 
-/// Menu for `items` (all in one folder), or for the folder `dir` itself when `items` is empty
+/// Whether `items` are all in one folder; search results may not be. Naming them relative to the
+/// first one's folder would then mean other files.
+fn same_folder(items: &[PathBuf]) -> bool {
+    let up = |p: &PathBuf| {
+        explorer_core::shell_parsing(p).trim_end_matches('\\').rsplit_once('\\').map(|(d, _)| d.to_owned())
+    };
+    items.windows(2).all(|w| up(&w[0]) == up(&w[1]))
+}
+
+/// Menu for `items`, or for the folder `dir` itself when `items` is empty
 /// (the background menu: New, Paste, Properties…). Shown at the mouse pointer; blocks until it
 /// closes. Verbs the host must handle itself are returned instead of run.
 fn context_menu(hwnd: HWND, dir: &Path, items: &[PathBuf]) -> io::Result<IContextMenu> {
@@ -102,6 +113,11 @@ fn context_menu(hwnd: HWND, dir: &Path, items: &[PathBuf]) -> io::Result<IContex
             let desktop: IShellFolder = SHGetDesktopFolder().map_err(to_io)?;
             let folder: IShellFolder = desktop.BindToObject(pidls.0[0], None).map_err(to_io)?;
             folder.CreateViewObject(hwnd).map_err(to_io)?
+        } else if !same_folder(items) {
+            let pidls = parse(items)?;
+            let all: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|&p| p as *const ITEMIDLIST).collect();
+            let desktop: IShellFolder = SHGetDesktopFolder().map_err(to_io)?;
+            desktop.GetUIObjectOf(hwnd, &all, None).map_err(to_io)?
         } else {
             let pidls = parse(items)?;
             let mut child = std::ptr::null_mut();
@@ -123,6 +139,41 @@ fn context_menu(hwnd: HWND, dir: &Path, items: &[PathBuf]) -> io::Result<IContex
     })
 }
 
+/// Fills `menu` with what `cm` offers. In an archive shown like a folder (`dir`) only what leaves
+/// the archive as it is stays: a zip file's own menu has Cut, Delete and Remove Password too.
+fn fill(cm: &IContextMenu, menu: HMENU, flags: u32, dir: &Path) -> io::Result<()> {
+    unsafe { cm.QueryContextMenu(menu, 0, FIRST_ID, LAST_ID, flags) }.ok().map_err(to_io)?;
+    if explorer_core::archive_of(dir).is_none() {
+        return Ok(());
+    }
+    // Open has no verb name there, but is the default item.
+    let default = unsafe { GetMenuDefaultItem(menu, 0, GMDI_USEDISABLED) };
+    // From the bottom up; `below`: the item under this one is a separator or the end.
+    let mut below = true;
+    for i in (0..unsafe { GetMenuItemCount(Some(menu)) }.max(0)).rev() {
+        let id = unsafe { GetMenuItemID(menu, i) };
+        let keep = if id == 0 {
+            !below && i > 0
+        } else {
+            // Submenus (`u32::MAX`) go: what is in them isn't known until they open.
+            (FIRST_ID..=LAST_ID).contains(&id)
+                && match verb_of(cm, (id - FIRST_ID) as usize).as_str() {
+                    "" => id == default,
+                    verb => KEEPS_ARCHIVE.contains(&verb),
+                }
+        };
+        if keep {
+            below = id == 0;
+        } else {
+            unsafe { DeleteMenu(menu, i as u32, MF_BYPOSITION) }.map_err(to_io)?;
+        }
+    }
+    Ok(())
+}
+
+/// The commands that only read an archive.
+const KEEPS_ARCHIVE: [&str; 5] = ["open", "explore", "copy", "extract", "properties"];
+
 fn verb_of(cm: &IContextMenu, offset: usize) -> String {
     let mut verb = [0u16; 128];
     unsafe {
@@ -137,10 +188,9 @@ fn verb_of(cm: &IContextMenu, offset: usize) -> String {
 
 /// Canonical verbs the menu would offer (for tests and diagnostics; nothing is shown).
 pub fn verbs(dir: &Path, items: &[PathBuf]) -> io::Result<Vec<String>> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID};
     let cm = context_menu(HWND::default(), dir, items)?;
     let menu = unsafe { CreatePopupMenu() }.map_err(to_io)?;
-    unsafe { cm.QueryContextMenu(menu, 0, FIRST_ID, LAST_ID, CMF_NORMAL | CMF_EXPLORE) }.ok().map_err(to_io)?;
+    fill(&cm, menu, CMF_NORMAL | CMF_EXPLORE, dir)?;
     let n = unsafe { GetMenuItemCount(Some(menu)) };
     let mut out = Vec::new();
     for i in 0..n.max(0) {
@@ -164,7 +214,7 @@ pub fn show(hwnd: isize, dir: &Path, items: &[PathBuf], extended: bool) -> io::R
 
     let menu = unsafe { CreatePopupMenu() }.map_err(to_io)?;
     let flags = CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME | if extended { CMF_EXTENDEDVERBS } else { 0 };
-    unsafe { cm.QueryContextMenu(menu, 0, FIRST_ID, LAST_ID, flags) }.ok().map_err(to_io)?;
+    fill(&cm, menu, flags, dir)?;
 
     let mut pt = POINT::default();
     let _ = unsafe { GetCursorPos(&mut pt) };
@@ -217,11 +267,15 @@ pub fn show(hwnd: isize, dir: &Path, items: &[PathBuf], extended: bool) -> io::R
     Ok(outcome)
 }
 
-/// The shell's data object for `items` (all in one folder): what Explorer puts on the
+/// The shell's data object for `items`: what Explorer puts on the
 /// clipboard or in a drag, with every format other programs expect (CF_HDROP, shell IDs,
 /// file contents for virtual targets…).
 pub(crate) fn data_object(hwnd: HWND, items: &[PathBuf]) -> io::Result<windows::Win32::System::Com::IDataObject> {
     crate::windows::com_init();
+    if !same_folder(items) {
+        let all = crate::shell_ns::item_array(items)?;
+        return unsafe { all.BindToHandler(None, &BHID_DataObject) }.map_err(to_io);
+    }
     let pidls = parse(items)?;
     let parent: IShellFolder = unsafe { SHBindToParent(pidls.0[0], None) }.map_err(to_io)?;
     let children: Vec<*const ITEMIDLIST> = pidls
@@ -246,16 +300,15 @@ pub fn drag_out(hwnd: isize, items: &[PathBuf]) -> io::Result<crate::DropResult>
     // Already done by winit for its drop target; a second call on the same thread is harmless.
     let _ = unsafe { OleInitialize(None) };
     let data = data_object(hwnd, items)?;
+    // Out of an archive things are only copied, so that a drag never changes the archive.
+    let allowed = if items.iter().any(|p| explorer_core::archive_of(p).is_some()) {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+    };
     // No drop source of our own: the shell supplies the standard one (drag image, cursors,
     // Esc to cancel, right-button drag menu).
-    let effect = unsafe {
-        SHDoDragDrop(
-            Some(hwnd),
-            &data,
-            None::<&windows::Win32::System::Ole::IDropSource>,
-            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-        )
-    };
+    let effect = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&windows::Win32::System::Ole::IDropSource>, allowed) };
     match effect {
         Ok(e) if e.contains(DROPEFFECT_MOVE) => Ok(crate::DropResult::Moved),
         Ok(e) if e.contains(DROPEFFECT_COPY) => Ok(crate::DropResult::Copied),
@@ -313,4 +366,36 @@ pub fn invoke_verb(hwnd: isize, dir: &Path, items: &[PathBuf], verb: &str) -> io
         let _ = DestroyMenu(menu);
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Shell::{
+        IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_DESKTOPABSOLUTEPARSING,
+    };
+
+    #[test]
+    fn items_of_several_folders_stay_themselves() {
+        // The long form: the shell answers with that, and the temp folder may be given as RUNNER~1.
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let d = PathBuf::from(temp.to_string_lossy().trim_start_matches(r"\\?\"));
+        let d = d.join(format!("oxi-menu-{}", std::process::id()));
+        let files = [d.join("a").join("same.txt"), d.join("b").join("same.txt")];
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        assert!(!same_folder(&files) && same_folder(&files[..1]) && same_folder(&[d.join("a"), d.join("b")]));
+        let named = |data: &windows::Win32::System::Com::IDataObject| unsafe {
+            let all: IShellItemArray = SHCreateShellItemArrayFromDataObject(data).unwrap();
+            (0..all.GetCount().unwrap())
+                .map(|i| all.GetItemAt(i).unwrap().GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).unwrap())
+                .map(|p| PathBuf::from(p.to_string().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(&data_object(HWND::default(), &files).unwrap()), files);
+        assert!(verbs(&d, &files).unwrap().iter().any(|v| v == "copy"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
