@@ -257,7 +257,7 @@ impl State {
                         row.col(|ui| self.cell(ui, c, l));
                     }
                     let resp = row.response();
-                    if resp.clicked() || resp.secondary_clicked() {
+                    if table::picked(&resp) {
                         self.selected = Some(*l.c);
                     }
                     self.menu(&resp, l, snap);

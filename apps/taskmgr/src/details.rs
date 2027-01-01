@@ -526,7 +526,7 @@ impl State {
                         row.col(|ui| c.cell(ui, p, net_on, &self.icons));
                     }
                     let resp = row.response();
-                    if resp.clicked() {
+                    if table::picked(&resp) {
                         self.selected = Some((p.pid, p.name.clone()));
                     }
                     process_row_menu(&resp, &self.status, rows, p, true, self.confirm_efficiency);
@@ -616,6 +616,15 @@ impl State {
 mod tests {
     use super::*;
 
+    /// PIDs no process has, so that ending one only leaves a message.
+    const FIRST: u32 = 4_200_000_000;
+    const SECOND: u32 = 4_200_000_100;
+
+    fn snapshot() -> Snapshot {
+        let row = |pid, name: &str| ProcessRow { pid, name: name.into(), ..Default::default() };
+        Snapshot { processes: vec![row(FIRST, "first.exe"), row(SECOND, "second.exe")], ..Default::default() }
+    }
+
     #[test]
     fn cpu_time() {
         assert_eq!(format_cpu_time(36_610_000_000), "1:01:01");
@@ -623,14 +632,10 @@ mod tests {
 
     #[test]
     fn delete_ends_only_a_process_in_view() {
-        // PIDs no process has, so that ending one only leaves a message.
-        let row = |pid, name: &str| ProcessRow { pid, name: name.into(), ..Default::default() };
-        let processes = vec![row(4_200_000_000, "first.exe"), row(4_200_000_100, "second.exe")];
-        let snap = Snapshot { processes, ..Default::default() };
-        let ctx = crate::keys::test_context();
+        let (ctx, snap) = (crate::keys::test_context(), snapshot());
         for (search, in_view) in [("", true), ("first", true), ("second", false)] {
             let mut page = State::new(Status::default(), Icons::new(&ctx), vec![Col::Name, Col::Pid], None, false);
-            page.select(4_200_000_000, &snap);
+            page.select(FIRST, &snap);
             page.filter = search.into();
             crate::keys::test_frames(&ctx, &[egui::Key::Delete], |ui| {
                 page.show(ui, &snap);
@@ -638,5 +643,23 @@ mod tests {
             assert_eq!(page.status.msg.lock().expect("no panic").is_some(), in_view, "{search:?}");
             assert!(page.selected.is_none(), "{search:?}");
         }
+    }
+
+    #[test]
+    fn delete_ends_what_was_right_clicked() {
+        let (ctx, snap) = (crate::keys::test_context(), snapshot());
+        let columns = vec![Col::Name, Col::Pid];
+        let mut page = State::new(Status::default(), Icons::new(&ctx), columns, None, false);
+        let shown = |page: &State| {
+            let msg = page.status.msg.lock().expect("no panic").as_ref().map(|(text, _)| text.clone());
+            (page.selected.as_ref().map(|(pid, _)| *pid), msg)
+        };
+        let draw = |page: &mut State, ui: &mut Ui| {
+            page.show(ui, &snap);
+        };
+        let rows = (FIRST, SECOND);
+        let [with_menu, after] = crate::keys::test_right_click_then_delete(&ctx, &mut page, rows, draw, shown);
+        assert_eq!(with_menu, (Some(SECOND), None), "the menu keeps the key");
+        assert!(after.0.is_none() && after.1.as_ref().is_some_and(|m| m.contains("second.exe")), "{after:?}");
     }
 }

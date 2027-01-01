@@ -347,7 +347,7 @@ impl State {
                         });
                     }
                     let resp = row.response();
-                    if resp.clicked() {
+                    if table::picked(&resp) {
                         self.selected = Some(i);
                     }
                     table::row_menu(&resp, i, |ui, &i| {

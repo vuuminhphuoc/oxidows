@@ -50,7 +50,7 @@ as the feature.
 | Name, PID, CPU, Memory, Disk, GPU columns | done | memory = private working set |
 | Heat-map colouring | done | CPU, Memory, Disk, GPU |
 | Sort by any column | done | |
-| End task | done | button, Delete key, right-click; the button and Delete act only on a row in view: a search or a folded group that hides it also deselects it |
+| End task | done | button, Delete key, right-click; the button and Delete act only on a row in view: a search or a folded group that hides it also deselects it; a right-click selects its row, and an open menu keeps the keys |
 | Groups: Apps / Background processes / Windows processes | done | collapsible, can be turned off |
 | Friendly names (file description) | done | hover shows the image name |
 | Program icon left of each name | done | shell small icon of the exe, read on a background thread and cached by path; default executable icon via `SHGetStockIconInfo(SIID_APPLICATION)` when there is no path (System, Registry) or icon fails to load |
