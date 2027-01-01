@@ -563,12 +563,14 @@ impl State {
             view.into_iter().map(Line::Row).collect()
         };
 
-        // Selectable rows: non-header rows in `lines`
+        // Where the keys can go: not to a header, and not to the line of an open app's own process.
+        // That one is the same process as the app above it, and Down would never get past it.
         let selectable: Vec<usize> = lines
             .iter()
             .enumerate()
             .filter_map(|(idx, line)| match line {
                 Line::Header(..) => None,
+                Line::Child(i) if matches!(lines[idx - 1], Line::App(root, _, _) if root == *i) => None,
                 _ => Some(idx),
             })
             .collect();
@@ -581,8 +583,7 @@ impl State {
         });
 
         crate::keys::keep_in_view(ui, &mut self.selected, cursor);
-        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
-        {
+        if self.selected.is_some() && crate::keys::delete_pressed(ui) {
             self.end_selected(rows);
         }
 
@@ -971,6 +972,29 @@ mod tests {
         assert!(!kept(&mut p));
         // Another program that got the PID.
         assert!(!kept(&mut page(&ctx, false, (APP, "gone.exe"))));
+    }
+
+    #[test]
+    fn the_arrows_walk_through_an_open_app() {
+        let (ctx, snap) = (test_context(), snapshot());
+        let mut p = page(&ctx, true, (APP, "first.exe"));
+        p.expanded.insert(APP);
+        let mut go = |key, pid| {
+            test_frames(&ctx, &[key], |ui| {
+                p.show(ui, &snap);
+            });
+            assert_eq!(p.selected.as_ref().map(|(pid, _)| *pid), Some(pid), "{key:?}");
+        };
+        for (key, pid) in [
+            (Key::ArrowDown, CHILD),
+            (Key::ArrowDown, OTHER),
+            (Key::ArrowDown, OTHER),
+            (Key::ArrowUp, CHILD),
+            (Key::ArrowUp, APP),
+            (Key::ArrowUp, APP),
+        ] {
+            go(key, pid);
+        }
     }
 
     #[test]

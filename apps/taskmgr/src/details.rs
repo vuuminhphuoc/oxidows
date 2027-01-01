@@ -476,8 +476,7 @@ impl State {
         let cursor =
             self.selected.as_ref().and_then(|(pid, name)| view.iter().position(|p| p.pid == *pid && p.name == *name));
         crate::keys::keep_in_view(ui, &mut self.selected, cursor);
-        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
-        {
+        if self.selected.is_some() && crate::keys::delete_pressed(ui) {
             self.end_selected(rows);
         }
         if let Some(new_i) = crate::keys::list_keys(ui, view.len(), cursor, |k| view[k].name.clone()) {

@@ -130,6 +130,29 @@ pub fn list_keys(ui: &egui::Ui, n: usize, cursor: Option<usize>, names: impl Fn(
     list_keys_pure(n, cursor, ListNav::Prefix(&prefix), names)
 }
 
+/// Whether Delete was pressed for the row that is highlighted on the screen. After a stall, the clicks
+/// and keys of all that time arrive in one frame, and then Delete does nothing: the pages see it
+/// before they see the click, and would end what was selected before. That frame highlights the new
+/// row, and the next Delete is for it.
+pub fn delete_pressed(ui: &egui::Ui) -> bool {
+    crate::dialogs::page_has_keys(ui.ctx())
+        && ui.input(|i| i.key_pressed(egui::Key::Delete) && !i.pointer.any_down() && !i.events.iter().any(may_select))
+}
+
+/// Input that can select another row.
+fn may_select(ev: &egui::Event) -> bool {
+    use egui::{Event, Key};
+    match ev {
+        Event::PointerButton { .. } => true,
+        Event::Key { key, pressed, .. } => {
+            let moves = [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown, Key::Home, Key::End];
+            *pressed && moves.contains(key)
+        }
+        Event::Text(t) => t.chars().any(char::is_alphanumeric),
+        _ => false,
+    }
+}
+
 /// Lets go of the selection when its row isn't in the table (`cursor`: where it is): searched away,
 /// folded away or gone. The commands and Delete act on the selected row, and must never reach one
 /// that isn't in view.
@@ -153,25 +176,25 @@ pub fn test_frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMu
     ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, draw).drop_without_applying_deltas();
 }
 
+/// What a key press sends.
+#[cfg(test)]
+pub fn test_key(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+}
+
 /// Draws a page twice without a screen, as the app does between two clicks; `keys` are pressed in
 /// the first frame.
 #[cfg(test)]
 pub fn test_frames(ctx: &egui::Context, keys: &[egui::Key], mut draw: impl FnMut(&mut egui::Ui)) {
     for keys in [keys, &[]] {
-        let events = keys.iter().map(|&key| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        test_frame(ctx, events.collect(), &mut draw);
+        test_frame(ctx, keys.iter().copied().map(test_key).collect(), &mut draw);
     }
 }
 
 /// Selects the row of `first` with a click, right-clicks that of `second`, and presses Delete twice:
 /// with the menu open, and after Esc. Returns what was selected and the message on the status line
-/// each time. Nothing may be selected yet.
+/// each time. Nothing may be selected yet. Before that, the app stalls while the user clicks `second`
+/// and presses Delete: that must end neither.
 #[cfg(test)]
 pub fn test_right_click_then_delete<P>(
     ctx: &egui::Context,
@@ -205,6 +228,17 @@ pub fn test_right_click_then_delete<P>(
     let [Some(first_at), Some(second_at)] = at else { panic!("rows not found: {at:?}") };
     click(page, first_at, PointerButton::Primary);
     assert_eq!(state(page), (Some(first), None));
+    let press = |pressed| Event::PointerButton {
+        pos: second_at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let stalled = vec![Event::PointerMoved(second_at), press(true), press(false), test_key(Key::Delete)];
+    test_frame(ctx, stalled, |ui| draw(page, ui));
+    test_frame(ctx, vec![], |ui| draw(page, ui));
+    assert_eq!(state(page), (Some(second), None), "a click and Delete in one frame");
+    click(page, first_at, PointerButton::Primary);
     click(page, second_at, PointerButton::Secondary);
     assert!(egui::Popup::is_any_open(ctx), "the menu is open");
     test_frames(ctx, &[Key::Delete], |ui| draw(page, ui));
@@ -226,6 +260,22 @@ pub fn test_context() -> egui::Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_waits_for_a_frame_that_selects_nothing() {
+        use egui::{Event, Key};
+        let (ctx, mut pressed) = (egui::Context::default(), false);
+        let mut press = |mut events: Vec<Event>| {
+            events.push(test_key(Key::Delete));
+            test_frame(&ctx, events, |ui| pressed = delete_pressed(ui));
+            test_frame(&ctx, vec![], |_| {});
+            pressed
+        };
+        assert!(press(vec![]));
+        assert!(press(vec![Event::PointerMoved(egui::pos2(9.0, 9.0))]));
+        assert!(!press(vec![test_key(Key::ArrowDown)]));
+        assert!(!press(vec![Event::Text("n".into())]));
+    }
 
     #[test]
     fn pure_empty() {

@@ -1,18 +1,18 @@
 //! Connections tab (oxidows only): which program holds which port and who it talks to. The tables
 //! are read only while this page is open.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{RichText, Ui};
 use taskmgr_core::connections::{Reach, Search};
 use taskmgr_core::{Connection, ProcessRow, Snapshot};
 use ui_common::{Icon, Palette, SortBy, cmp_text};
 
+use crate::Status;
 use crate::commands::Commands;
 use crate::icons::Icons;
 use crate::processes::{process_menu, request_end};
 use crate::table::{self, Width};
-use crate::{Status, dialogs};
 
 /// The columns, in order; any of them sorts the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +90,14 @@ impl Line<'_> {
 /// program that isn't in view.
 fn still_shown(selected: Option<Connection>, view: &[Line<'_>]) -> Option<Connection> {
     selected.filter(|s| view.iter().any(|l| l.c.same(s)))
+}
+
+/// The lines the keys stop at. A program can have several UDP sockets on one port, and their lines
+/// are all the same: the keys take them as one, or Down would never get past them.
+fn stops(view: &[Line<'_>]) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let first = |l: &Line<'_>| seen.insert((l.c.pid, l.c.protocol, l.c.local, l.c.remote));
+    view.iter().map(first).enumerate().filter_map(|(i, new)| new.then_some(i)).collect()
 }
 
 /// What the page shows.
@@ -202,8 +210,7 @@ impl State {
         });
 
         self.selected = still_shown(self.selected, &view);
-        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
-        {
+        if self.selected.is_some() && crate::keys::delete_pressed(ui) {
             self.end_selected(snap);
         }
 
@@ -222,9 +229,11 @@ impl State {
             return;
         }
 
-        let cursor = self.selected.as_ref().and_then(|s| view.iter().position(|l| l.c.same(s)));
+        let stops = stops(&view);
+        let cursor = self.selected.as_ref().and_then(|s| stops.iter().position(|&i| view[i].c.same(s)));
         let mut scroll_to = None;
-        if let Some(i) = crate::keys::list_keys(ui, view.len(), cursor, |k| view[k].name().to_string()) {
+        if let Some(k) = crate::keys::list_keys(ui, stops.len(), cursor, |k| view[stops[k]].name().to_string()) {
+            let i = stops[k];
             self.selected = Some(*view[i].c);
             scroll_to = Some(i);
         }
@@ -365,6 +374,14 @@ mod tests {
         assert_eq!(still_shown(selected, &view(":3000", Kind::All)), None);
         assert_eq!(still_shown(selected, &view("", Kind::Connected)), None);
         assert_eq!(still_shown(None, &view("", Kind::All)), None);
+    }
+
+    #[test]
+    fn the_keys_take_equal_lines_as_one() {
+        let all = [listening(10, 5353), listening(10, 5353), listening(10, 5354), listening(10, 5353)];
+        let view: Vec<Line<'_>> = all.iter().map(|c| Line { c, p: None }).collect();
+        assert_eq!(stops(&view), [0, 2]);
+        assert!(stops(&[]).is_empty());
     }
 
     #[test]
