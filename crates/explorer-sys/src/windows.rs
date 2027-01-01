@@ -429,12 +429,15 @@ fn shell_file_op_named(
     };
     let to = dest.map(|d| [d.to_path_buf()]);
     let (r, names) = shell_op_names(func, flags, sources, to.as_ref().map(|d| &d[..]), interactive);
-    // Windows says (the name it was to have, the name it got): here the first is the item's own.
-    let key = |p: &Path| p.to_string_lossy().to_lowercase();
-    if !names.is_empty() {
-        let by_name: HashMap<String, &PathBuf> = sources.iter().map(|s| (key(s), s)).collect();
-        let pairs = names.into_iter().filter_map(|(old, new)| Some(((*by_name.get(&key(&old))?).clone(), new)));
-        renamed.extend(pairs);
+    // Windows says (the name it was to have, the name it got): here the first is the item's own. Only
+    // the names count: the folder may be spelled in another way (`C:\Users\LONGNA~1`).
+    if let (Some(dest), false) = (dest, names.is_empty()) {
+        let key = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let by_name: HashMap<_, &PathBuf> = sources.iter().map(|s| (key(s), s)).collect();
+        renamed.extend(names.iter().filter_map(|(old, new)| {
+            let from = by_name.get(&key(old))?;
+            Some(((*from).clone(), dest.join(new.file_name()?)))
+        }));
     }
     r
 }
@@ -448,6 +451,7 @@ fn take_names(mappings: *mut c_void) -> Vec<(PathBuf, PathBuf)> {
         first: *const SHNAMEMAPPINGW,
     }
     if mappings.is_null() {
+        eprintln!("TEMP no mappings");
         return Vec::new();
     }
     // The names need not end with a 0; their lengths are given.
@@ -457,11 +461,12 @@ fn take_names(mappings: *mut c_void) -> Vec<(PathBuf, PathBuf)> {
         PathBuf::from(OsString::from_wide(&s[..end]))
     };
     let all = unsafe { &*mappings.cast::<Mappings>() };
-    let names = (0..all.count as usize)
+    let names: Vec<(PathBuf, PathBuf)> = (0..all.count as usize)
         .map(|i| unsafe { &*all.first.add(i) })
         .filter(|m| !m.pszOldPath.is_null() && !m.pszNewPath.is_null())
         .map(|m| (path(m.pszOldPath, m.cchOldPath), path(m.pszNewPath, m.cchNewPath)))
         .collect();
+    eprintln!("TEMP mappings {} {names:?}", all.count);
     unsafe { SHFreeNameMappings(mappings) };
     names
 }
