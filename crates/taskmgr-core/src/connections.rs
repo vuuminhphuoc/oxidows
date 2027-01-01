@@ -249,6 +249,12 @@ impl Search {
         digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse().ok())?
     }
 
+    /// `:3000`, `port:3000` and `pid:1234` mean something on the Connections page alone: on any other
+    /// they would find nothing.
+    pub fn only_here(text: &str) -> bool {
+        matches!(Self::parse(text), Self::Port(_) | Self::Pid(_))
+    }
+
     /// Whether `c`, held by the program called `name`, is asked for.
     pub fn finds(&self, c: &Connection, name: &str) -> bool {
         let port = |p: u16| c.local.port() == p || c.remote.is_some_and(|r| r.port() == p);
@@ -346,6 +352,13 @@ mod tests {
         assert_eq!(Search::parse("Node"), Search::Text("node".into()));
         for t in ["3000", ":", ":+80", ":70000", ":abc", "a:80", "port", "::1"] {
             assert_eq!(Search::port_only(t), None, "{t}");
+        }
+
+        for t in [":3000", " port:443 ", "pid:12"] {
+            assert!(Search::only_here(t), "{t}");
+        }
+        for t in ["", "3000", "node", ":", "pid:", "1.2.3.4"] {
+            assert!(!Search::only_here(t), "{t}");
         }
 
         let c = Table::Tcp4.parse(&[1, 5, ip([10, 0, 0, 2]), net(50123), ip([1, 2, 3, 4]), net(443), 3000])[0];

@@ -258,6 +258,8 @@ struct App {
     error: Option<String>,
     search: String,
     tab: Tab,
+    /// The page drawn last, to notice leaving it.
+    drawn: Tab,
     status: Status,
     elevated: bool,
     processes: processes::State,
@@ -528,6 +530,7 @@ impl App {
             error: None,
             search: std::env::var("OXI_TASKMGR_SEARCH").unwrap_or_default(),
             tab,
+            drawn: tab,
             elevated: taskmgr_sys::is_elevated(),
             processes: processes::State::new(
                 status.clone(),
@@ -1032,6 +1035,13 @@ impl eframe::App for App {
             self.search = format!("pid:{pid}");
             self.connections.show_all_kinds();
         }
+        if self.drawn == Tab::Connections
+            && self.tab != Tab::Connections
+            && taskmgr_core::connections::Search::only_here(&self.search)
+        {
+            self.search.clear();
+        }
+        self.drawn = self.tab;
         dialogs::show(ui.ctx(), &self.status, &snap.processes);
         WANT_SERVICES.store(self.tab == Tab::Services, Ordering::Relaxed);
         WANT_SESSIONS.store(self.tab == Tab::Users, Ordering::Relaxed);
