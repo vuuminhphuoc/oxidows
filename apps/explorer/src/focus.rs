@@ -21,6 +21,11 @@ impl Focus {
         self.cursor = name;
     }
 
+    /// A move with Shift when no range was open: it starts here.
+    pub fn start(&mut self, name: Option<String>) {
+        self.anchor = name;
+    }
+
     /// Where the cursor and the anchor are in `rows`. When the cursor's row has gone, the cursor is
     /// on the first selected one, and no range starts from a row that was chosen before.
     pub fn find<'a>(
@@ -47,6 +52,12 @@ impl Focus {
     }
 }
 
+/// Where a Shift selection to `pos` starts: at the open range's other end, else at the cursor, so
+/// that it goes on from the last row used, else at `pos` itself.
+pub fn range_start(anchor: Option<usize>, cursor: Option<usize>, pos: usize) -> usize {
+    anchor.or(cursor).unwrap_or(pos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +80,21 @@ mod tests {
         let mut f = on("a");
         f.move_to(Some("c".into()));
         assert_eq!(f.find(["a", "new", "b", "c"].into_iter(), &set(&["a", "b", "c"])), (Some(3), Some(0)));
+    }
+
+    /// Shift+Down twice, after the row that held the range has gone, and with no cursor at all.
+    #[test]
+    fn a_range_grows_row_by_row() {
+        assert_eq!(range_start(Some(2), Some(5), 6), 2);
+        let rows = ["a", "b", "c", "d"];
+        let (mut f, selected) = (on("gone"), set(&["b"]));
+        let (cursor, anchor) = f.find(rows.into_iter(), &selected);
+        assert_eq!(range_start(anchor, cursor, 2), 1);
+        f.start(Some("b".into()));
+        f.move_to(Some("c".into()));
+        let (cursor, anchor) = f.find(rows.into_iter(), &set(&["b", "c"]));
+        assert_eq!(range_start(anchor, cursor, 3), 1);
+        assert_eq!(range_start(None, None, 0), 0);
     }
 
     #[test]

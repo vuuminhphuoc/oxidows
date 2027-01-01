@@ -2810,7 +2810,13 @@ fn home_file_table(
         let (row_rect, resp) =
             ui.allocate_exact_size(egui::vec2(ui.available_width() - 16.0, row_h), Sense::click_and_drag());
         if resp.drag_started() {
-            app.drag_paths(vec![PathBuf::from(&e.name)]);
+            if is_favorites_section {
+                app.clear_selection();
+                app.drag_paths(vec![PathBuf::from(&e.name)]);
+            } else {
+                // The whole selection when the row is in it, else this row, which becomes selected.
+                app.drag_source(&e.name);
+            }
         }
         let hover = resp.hovered();
         if !is_favorites_section {

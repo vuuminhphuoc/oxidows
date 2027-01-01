@@ -1464,6 +1464,9 @@ impl App {
             let _ = self.finish_rename(&r);
         }
         self.clear_selection();
+        self.focus = focus::Focus::default();
+        self.cursor = None;
+        self.anchor = None;
         self.filter.clear();
         self.search_filters.clear();
         self.header_filters.clear();
@@ -2035,11 +2038,10 @@ impl App {
         self.anchor = Some(pos);
     }
 
+    /// Nothing is selected, but the cursor stays where it was: a Shift selection goes on from there,
+    /// as in Windows.
     pub fn clear_selection(&mut self) {
         self.selected.clear();
-        self.focus = focus::Focus::default();
-        self.cursor = None;
-        self.anchor = None;
     }
 
     /// A click on a row, with the keys held.
@@ -2060,19 +2062,30 @@ impl App {
         }
     }
 
-    /// On the Home page: the first selected row that isn't on the screen.
-    fn selected_out_of_sight(&self) -> Option<usize> {
+    /// The files on the Home page come from everywhere, so none is deleted, cut or dragged along
+    /// without having been seen. `true` when a selected one isn't on the screen: the page scrolls
+    /// to it, and the status bar tells that nothing was `done`.
+    pub fn selection_out_of_sight(&mut self, done: &str) -> bool {
         if !self.on_home_page() {
-            return None;
+            return false;
         }
-        (0..self.view.len()).find(|&pos| {
-            !self.home_seen.has(self.version, pos)
-                && self.entry_at(pos).is_some_and(|e| self.selected.contains(&e.name))
-        })
+        let unseen = |pos: &usize| {
+            !self.home_seen.has(self.version, *pos)
+                && self.entry_at(*pos).is_some_and(|e| self.selected.contains(&e.name))
+        };
+        let Some(pos) = (0..self.view.len()).find(unseen) else { return false };
+        self.scroll_to = Some(pos);
+        self.status = Some(format!("Nothing was {done}: not all the selected files are on the screen"));
+        true
     }
 
     fn select_range(&mut self, pos: usize) {
-        let a = self.anchor.unwrap_or(pos);
+        let a = focus::range_start(self.anchor, self.cursor, pos);
+        if self.anchor.is_none() {
+            let name = self.entry_at(a).map(|e| e.name.clone());
+            self.focus.start(name);
+            self.anchor = Some(a);
+        }
         self.selected.clear();
         for p in a.min(pos)..=a.max(pos) {
             if let Some(e) = self.entry_at(p) {
@@ -2142,6 +2155,9 @@ impl App {
     }
     pub fn copy_selection(&mut self, cut: bool) {
         if self.in_recycle_bin() {
+            return;
+        }
+        if cut && self.selection_out_of_sight("cut") {
             return;
         }
         let paths = self.selected_paths();
@@ -2267,10 +2283,7 @@ impl App {
         if self.in_recycle_bin() {
             return self.purge_selection();
         }
-        // The files on the Home page come from everywhere: none goes without having been seen.
-        if let Some(pos) = self.selected_out_of_sight() {
-            self.scroll_to = Some(pos);
-            self.status = Some("Nothing was deleted: not all the selected files are on the screen".into());
+        if self.selection_out_of_sight("deleted") {
             return;
         }
         let paths = self.selected_paths();
