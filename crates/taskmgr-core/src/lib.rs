@@ -13,8 +13,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod connections;
 pub mod fps;
 pub mod timeline;
+pub use connections::Connection;
 pub use fps::{Fps, FpsApi, FpsApp, FpsStatus, FpsTracker, RawFps};
 
 /// Points kept for every Performance graph (one per sample: 60 s at the default 1 s interval).
@@ -618,6 +620,7 @@ pub struct Snapshot {
     /// Filled only while a tab that needs it is open (see [`Extras`]).
     pub services: Option<Arc<Vec<Service>>>,
     pub sessions: Option<Arc<Vec<Session>>>,
+    pub connections: Option<Arc<Vec<Connection>>>,
     /// Frames per second of the apps drawing with DirectX (filled by the app's sampler thread).
     pub fps: Arc<Fps>,
 }
@@ -627,6 +630,7 @@ pub struct Snapshot {
 pub struct Extras {
     pub services: bool,
     pub sessions: bool,
+    pub connections: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1113,6 +1117,7 @@ impl Sampler {
             history: self.history.clone(),
             services: None,
             sessions: None,
+            connections: None,
             fps: Arc::default(),
         }
     }

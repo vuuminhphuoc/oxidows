@@ -144,6 +144,26 @@
       }
     },
     {
+      "name": "connections",
+      "env": {
+        "OXI_TASKMGR_TAB": "connections"
+      }
+    },
+    {
+      "name": "connections-port",
+      "env": {
+        "OXI_TASKMGR_TAB": "connections",
+        "OXI_TASKMGR_SEARCH": ":135"
+      }
+    },
+    {
+      "name": "connections-smallest",
+      "env": {
+        "OXI_TASKMGR_TAB": "connections",
+        "OXI_TASKMGR_SIZE": "560x394"
+      }
+    },
+    {
       "name": "processes-dark",
       "env": {
         "OXI_TASKMGR_TAB": "processes",
