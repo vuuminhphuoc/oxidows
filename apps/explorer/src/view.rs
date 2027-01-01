@@ -2221,15 +2221,7 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
         app.set_sort(k);
     }
     match action {
-        Some(Action::Click(pos, m)) => {
-            if m.shift {
-                app.select_range(pos);
-            } else if m.command {
-                app.toggle(pos);
-            } else {
-                app.select_only(pos);
-            }
-        }
+        Some(Action::Click(pos, m)) => app.click_row(pos, m),
         Some(Action::Open(pos)) => {
             if let Some(e) = app.entry_at(pos).cloned() {
                 if app.persist.settings.browse_new_window && e.is_dir {
@@ -2272,12 +2264,7 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
             let shift = ui.input(|i| i.modifiers.shift);
             app.shell_menu(pos.is_some(), shift);
         }
-        Some(Action::ContextSelect(pos)) => {
-            let name = app.entry_at(pos).map(|e| e.name.clone());
-            if name.is_some_and(|n| !app.selected.contains(&n)) {
-                app.select_only(pos);
-            }
-        }
+        Some(Action::ContextSelect(pos)) => app.context_row(pos),
         Some(Action::Copy(cut)) => app.copy_selection(cut),
         Some(Action::Paste(dest)) => app.paste_into(dest),
         Some(Action::InUse) => {
@@ -2303,10 +2290,7 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
                 app.status = Some(format!("Terminal: {e}"));
             }
         }
-        Some(Action::ClearSelection) => {
-            app.selected.clear();
-            app.cursor = None;
-        }
+        Some(Action::ClearSelection) => app.clear_selection(),
         Some(Action::Verb(verb)) => {
             if let Err(e) = explorer_sys::shell_verb(app.hwnd, &app.cur, &app.selected_paths(), verb) {
                 app.status = Some(format!("{verb}: {e}"));
@@ -2565,11 +2549,11 @@ fn home_data_stale(ctx: &egui::Context) {
 
 /// A label inside `rect`, left-aligned and vertically centred (`Ui::put` centres it). It does not move
 /// `ui`'s cursor: a scope would, and a short label would then pull the next Quick access tile back over
-/// this one.
+/// this one. Its text can't be marked: that would take the clicks meant for the row below it.
 fn put_left(ui: &mut Ui, rect: egui::Rect, label: egui::Label) {
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    child.add(label);
+    child.add(label.selectable(false));
 }
 
 fn section_header(ui: &mut Ui, title: &str, count: usize, collapsed: bool) -> egui::Response {
@@ -2671,6 +2655,9 @@ fn home_page_ui(app: &mut App, ui: &mut Ui, action: &mut Option<Action>, wanted_
                         let parent_str = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                         put_left(ui, line2_rect, egui::Label::new(RichText::new(parent_str).small().weak()).truncate());
 
+                        if resp.clicked() || resp.secondary_clicked() {
+                            app.clear_selection();
+                        }
                         if resp.middle_clicked() {
                             *action = Some(Action::OpenInNewTabPath(path.clone()));
                         } else if app.persist.settings.single_click {
@@ -2796,7 +2783,8 @@ fn home_file_table(
     let row_h = 24.0;
     // Only Recent is in `app.view`, row for row, and can be selected.
     let mut seen = crate::home::Seen::none_of(app.version);
-    let go_to = app.cursor.filter(|_| !is_favorites_section && app.scroll_to.take() == app.cursor);
+    let go_to = if is_favorites_section { None } else { app.scroll_to.take() };
+    let go_to = go_to.filter(|&p| items.get(p).is_some_and(|e| app.selected.contains(&e.name)));
 
     // Header
     ui.horizontal(|ui| {
@@ -2895,6 +2883,18 @@ fn home_file_table(
         let loc_str = e.note.as_deref().unwrap_or("");
         put_left(ui, col3_rect, egui::Label::new(RichText::new(loc_str).weak()).truncate());
 
+        // The selection goes along with every click, whatever else the click does: a file chosen
+        // earlier must not be the one that Delete takes.
+        if is_favorites_section {
+            if resp.clicked() || resp.secondary_clicked() {
+                app.clear_selection();
+            }
+        } else if resp.clicked() {
+            app.click_row(pos, ui.input(|i| i.modifiers));
+        } else if resp.secondary_clicked() {
+            app.context_row(pos);
+        }
+
         // Click actions
         if resp.middle_clicked() {
             *action = Some(Action::OpenInNewTabPath(path.clone()));
@@ -2904,8 +2904,6 @@ fn home_file_table(
             }
         } else if resp.double_clicked() {
             *action = Some(Action::OpenPath(path.clone()));
-        } else if resp.clicked() && !is_favorites_section {
-            *action = Some(Action::Click(pos, ui.input(|i| i.modifiers)));
         }
 
         // Context menu
@@ -2945,7 +2943,30 @@ fn home_file_table(
 
 #[cfg(test)]
 mod tests {
-    use super::Bar;
+    use super::{Bar, put_left};
+    use eframe::egui::{self, Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Sense};
+
+    /// A click on a name on the Home page reaches the row, with either button.
+    #[test]
+    fn a_click_on_a_name_reaches_its_row() {
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let at = egui::pos2(30.0, 30.0);
+        for button in [PointerButton::Primary, PointerButton::Secondary] {
+            let press = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+            let frames = [vec![], vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]];
+            let (ctx, mut clicked) = (Context::default(), false);
+            for events in frames {
+                ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let row = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 24.0));
+                    let resp = ui.interact(row, ui.id().with("row"), Sense::click_and_drag());
+                    clicked |= resp.clicked() || resp.secondary_clicked();
+                    put_left(ui, row, egui::Label::new("a long enough file name.txt").truncate());
+                })
+                .drop_without_applying_deltas();
+            }
+            assert!(clicked, "{button:?}");
+        }
+    }
 
     #[test]
     fn command_bar_drops_only_what_does_not_fit() {

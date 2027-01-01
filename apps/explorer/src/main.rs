@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod dnd;
+mod focus;
 mod gallery;
 mod grid;
 mod home;
@@ -315,9 +316,11 @@ struct App {
 
     /// Selected names (names survive refreshes; indices don't).
     selected: HashSet<String>,
-    /// Keyboard cursor and shift-range anchor, as positions in `view`.
+    /// Keyboard cursor and shift-range anchor, as positions in `view`; found again by name from
+    /// `focus` whenever `view` changes.
     cursor: Option<usize>,
     anchor: Option<usize>,
+    focus: focus::Focus,
     scroll_to: Option<usize>,
     /// The recent files on the screen, while the Home page is open.
     home_seen: home::Seen,
@@ -472,6 +475,7 @@ impl App {
             selected: HashSet::new(),
             cursor: None,
             anchor: None,
+            focus: focus::Focus::default(),
             scroll_to: None,
             home_seen: home::Seen::default(),
             pending_select: None,
@@ -1459,9 +1463,7 @@ impl App {
         if let Some(r) = self.renaming.take() {
             let _ = self.finish_rename(&r);
         }
-        self.selected.clear();
-        self.cursor = None;
-        self.anchor = None;
+        self.clear_selection();
         self.filter.clear();
         self.search_filters.clear();
         self.header_filters.clear();
@@ -1977,9 +1979,9 @@ impl App {
                 self.begin_rename();
             }
         }
-        // Keep the cursor on the same item after a re-sort or refresh.
-        self.cursor =
-            self.cursor.and_then(|_| self.view.iter().position(|&i| self.selected.contains(&self.entries[i].name)));
+        // Keep the cursor and the anchor on the same items after a re-sort or refresh.
+        let rows = self.view.iter().map(|&i| self.entries[i].name.as_str());
+        (self.cursor, self.anchor) = self.focus.find(rows, &self.selected);
     }
 
     /// The Home page itself, not a search started from it.
@@ -2024,8 +2026,49 @@ impl App {
         if let Some(e) = self.entry_at(pos) {
             self.selected.insert(e.name.clone());
         }
+        self.focus_on(pos);
+    }
+
+    fn focus_on(&mut self, pos: usize) {
+        self.focus = focus::Focus::on(self.entry_at(pos).map(|e| e.name.clone()));
         self.cursor = Some(pos);
         self.anchor = Some(pos);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.focus = focus::Focus::default();
+        self.cursor = None;
+        self.anchor = None;
+    }
+
+    /// A click on a row, with the keys held.
+    pub fn click_row(&mut self, pos: usize, m: egui::Modifiers) {
+        if m.shift {
+            self.select_range(pos);
+        } else if m.command {
+            self.toggle(pos);
+        } else {
+            self.select_only(pos);
+        }
+    }
+
+    /// A right-click on a row: the menu is for the selection if the row is in it, else for the row.
+    pub fn context_row(&mut self, pos: usize) {
+        if self.entry_at(pos).is_some_and(|e| !self.selected.contains(&e.name)) {
+            self.select_only(pos);
+        }
+    }
+
+    /// On the Home page: the first selected row that isn't on the screen.
+    fn selected_out_of_sight(&self) -> Option<usize> {
+        if !self.on_home_page() {
+            return None;
+        }
+        (0..self.view.len()).find(|&pos| {
+            !self.home_seen.has(self.version, pos)
+                && self.entry_at(pos).is_some_and(|e| self.selected.contains(&e.name))
+        })
     }
 
     fn select_range(&mut self, pos: usize) {
@@ -2036,6 +2079,8 @@ impl App {
                 self.selected.insert(e.name.clone());
             }
         }
+        let name = self.entry_at(pos).map(|e| e.name.clone());
+        self.focus.move_to(name);
         self.cursor = Some(pos);
     }
 
@@ -2045,8 +2090,7 @@ impl App {
         {
             self.selected.insert(name);
         }
-        self.cursor = Some(pos);
-        self.anchor = Some(pos);
+        self.focus_on(pos);
     }
 
     /// Selected paths in view order.
@@ -2222,6 +2266,12 @@ impl App {
     pub fn delete_selection(&mut self, permanently: bool) {
         if self.in_recycle_bin() {
             return self.purge_selection();
+        }
+        // The files on the Home page come from everywhere: none goes without having been seen.
+        if let Some(pos) = self.selected_out_of_sight() {
+            self.scroll_to = Some(pos);
+            self.status = Some("Nothing was deleted: not all the selected files are on the screen".into());
+            return;
         }
         let paths = self.selected_paths();
         if self.in_shell_folder() {
@@ -2815,8 +2865,7 @@ impl App {
                     }
                 },
                 "none" => {
-                    self.selected.clear();
-                    self.cursor = None;
+                    self.clear_selection();
                     if !self.cut_paths.is_empty() {
                         self.cut_paths.clear();
                         self.cut_dismissed_seq = self.cut_seq;
