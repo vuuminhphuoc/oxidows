@@ -8,7 +8,7 @@ read from `%WINDIR%\Fonts` at run time and never bundled; the app icons are our 
 
 | App | Status (v0.4.0) | Path |
 | --- | --- | --- |
-| Task Manager | All pages of the Windows 11 one: Processes, Performance (CPU, memory, every disk, network adapter, GPU and NPU, with GPU and disk temperatures), App history, Startup apps, Users, Details, Services, Settings. 80 of 80 [parity](docs/parity/taskmgr.md) rows done | [`apps/taskmgr`](apps/taskmgr) |
+| Task Manager | All pages of the Windows 11 one: Processes, Performance (CPU, memory, every disk, network adapter, GPU and NPU, with GPU and disk temperatures), App history, Startup apps, Users, Details, Services, Settings, and one of its own: Connections (which program has which port). 80 of 80 [parity](docs/parity/taskmgr.md) rows done | [`apps/taskmgr`](apps/taskmgr) |
 | File Explorer | Tabs, every view (icons, list, details, tiles, content) with thumbnails, the shell's right-click menu, Windows Search, Recycle Bin, network shares (SMB), phones over MTP, nearby sharing with phones through LocalSend. 84 of 84 [parity](docs/parity/explorer.md) rows done | [`apps/explorer`](apps/explorer) |
 
 ## Download

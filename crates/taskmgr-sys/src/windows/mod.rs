@@ -3,6 +3,7 @@
 
 mod adapters;
 mod admin_task;
+mod connections;
 pub mod fps;
 mod gpu;
 mod hw;
@@ -19,6 +20,7 @@ mod waitchain;
 
 pub use adapters::adapter_info;
 pub use admin_task::{admin_task_exists, run_admin_task, set_admin_task};
+pub use connections::list_connections;
 pub use gpu::gpu_temperature;
 pub use hw::{cpu_info, disk_info, disk_temperature, memory_info};
 pub use icon::{default_app_icon, exe_icon};

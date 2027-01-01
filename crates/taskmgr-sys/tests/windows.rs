@@ -122,3 +122,45 @@ fn admin_task_add_and_remove() {
     // Removing what is not there is fine (Settings switched away twice).
     taskmgr_sys::set_admin_task(false).unwrap();
 }
+
+/// The Connections page: this process's own ports and connections are there, with its PID and the
+/// right ends, without administrator rights.
+#[test]
+fn connections_of_this_process() {
+    use std::net::{Ipv6Addr, TcpListener, TcpStream, UdpSocket};
+    use taskmgr_core::connections::{Protocol, Reach, TcpState};
+
+    let me = std::process::id();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = server.local_addr().unwrap();
+    let client = TcpStream::connect(at).unwrap();
+    let from = client.local_addr().unwrap();
+    let accepted = server.accept().unwrap();
+    let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
+    // A runner without IPv6 still has the rest.
+    let six = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).ok();
+
+    let all = taskmgr_sys::list_connections().unwrap();
+    eprintln!("{} lines, of this process:", all.len());
+    let mine: Vec<_> = all.iter().filter(|c| c.pid == me).collect();
+    for c in &mine {
+        eprintln!("  {} {:?}", c.to_text(), c.state);
+    }
+    let listening = mine.iter().find(|c| c.local == at && c.state == Some(TcpState::Listen)).expect("the port");
+    assert!(listening.remote.is_none() && listening.reach() == Reach::ThisPc);
+    for (local, remote) in [(from, at), (at, from)] {
+        let c = mine.iter().find(|c| c.local == local && c.remote == Some(remote)).expect("both ends");
+        assert_eq!(c.state, Some(TcpState::Established));
+    }
+    let u = mine.iter().find(|c| c.protocol == Protocol::Udp && c.local == udp.local_addr().unwrap());
+    assert_eq!(u.expect("the UDP port").reach(), Reach::AnyAddress);
+    if let Some(s) = &six {
+        let at = s.local_addr().unwrap();
+        assert!(mine.iter().any(|c| c.local == at && c.state == Some(TcpState::Listen)), "{at}");
+    }
+
+    // Closed: the port is free again, or at most waiting under nobody's name.
+    drop((client, accepted, server));
+    let after = taskmgr_sys::list_connections().unwrap();
+    assert!(!after.iter().any(|c| c.pid == me && c.local == at && c.state == Some(TcpState::Listen)));
+}

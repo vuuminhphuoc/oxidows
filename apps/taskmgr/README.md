@@ -20,6 +20,10 @@ A fast Windows Task Manager written in Rust, with every page of the Windows 11 o
   reason (asleep, off, not recorded), a moment or a dragged range, one app's line over the chart.
   Records while Task Manager is open or minimized to the notification area, one row a minute, in
   `%LOCALAPPDATA%\oxidows\timeline`; nothing leaves the PC.
+- **Connections** (oxidows only): which program holds which port and who it talks to, TCP and UDP,
+  IPv4 and IPv6, no administrator needed. Type `:3000` in the search box of any page to see who has
+  port 3000, then End task; "Show connections" in the right-click menu of a process shows its own.
+  Read from this PC's own tables, only while the page is open; nothing is looked up online.
 - **Settings**, in groups (General, Window, Pages, Timeline, System): start page, update speed, theme,
   always on top, hide when minimized with a notification-area CPU icon, minimize on use; saved in
   `%APPDATA%\oxidows\taskmgr.ini`.
@@ -42,11 +46,11 @@ cargo test --workspace
 ```
 
 `OXI_TASKMGR_TIMING=1` prints the time to the first process list and the sampler's cost.
-`OXI_TASKMGR_TAB=performance|app|timeline|startup|users|details|services|settings` opens on that page,
+`OXI_TASKMGR_TAB=performance|app|timeline|startup|users|details|services|connections|settings` opens on that page,
 `OXI_TASKMGR_RES=memory|disk0|net0|gpu0|fps` on that Performance entry (CI uses these for screenshots,
 see `smoke.json`). `OXI_TASKMGR_TIMELINE_DEMO=1` fills the Timeline page with 30 made-up days,
 `OXI_TASKMGR_TIMELINE=1` records whatever the setting says, `OXI_TASKMGR_TIMELINE_DIR` puts the
-history elsewhere, `OXI_TASKMGR_SIZE=620x740` sets the window's size at the start and
+history elsewhere, `OXI_TASKMGR_SEARCH=:3000` fills the search box, `OXI_TASKMGR_SIZE=620x740` sets the window's size at the start and
 `OXI_TASKMGR_THEME=dark|light` its theme.
 
 ## Measured

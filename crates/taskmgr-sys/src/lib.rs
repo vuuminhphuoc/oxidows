@@ -13,7 +13,7 @@ use std::io;
 use std::sync::Arc;
 
 pub use taskmgr_core::RawSample;
-use taskmgr_core::{CpuInfo, Extras, Service, Session, StartupItem, StaticInfo};
+use taskmgr_core::{Connection, CpuInfo, Extras, Service, Session, StartupItem, StaticInfo};
 
 pub mod timeline;
 #[cfg(windows)]
@@ -71,6 +71,7 @@ pub struct Collector {
 pub struct ExtraData {
     pub services: Option<Vec<Service>>,
     pub sessions: Option<Vec<Session>>,
+    pub connections: Option<Vec<Connection>>,
 }
 
 impl Collector {
@@ -92,9 +93,15 @@ impl Collector {
         let extra = ExtraData {
             services: extras.services.then(imp::list_services).and_then(Result::ok),
             sessions: extras.sessions.then(imp::list_sessions).and_then(Result::ok),
+            connections: extras.connections.then(imp::list_connections).and_then(Result::ok),
         };
         Ok((sample, extra))
     }
+}
+
+/// Every TCP connection, listening TCP port and open UDP port, with the process that holds it.
+pub fn list_connections() -> io::Result<Vec<Connection>> {
+    imp::list_connections()
 }
 
 /// IP addresses, DNS suffix and Wi-Fi SSID of the adapter named `name` (its alias).

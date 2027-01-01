@@ -160,3 +160,15 @@ as the feature.
 | Group column | done | svchost `-k` group from the image path |
 | Start, Stop, Restart | done | worker thread |
 | Open Services, Search online, Go to details | done | |
+
+## Connections (oxidows only)
+
+Windows' Task Manager has no such page; Resource Monitor > Network is the nearest.
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Every TCP connection, listening TCP port and open UDP port with its program | done | IPv4 and IPv6; `GetExtendedTcpTable` / `GetExtendedUdpTable`, no administrator needed; read only while the page is open |
+| Who can reach an open port | done | on hover: this PC only, one address, or every network |
+| Search by name, port, address or PID; `:3000` on any page | done | `:3000` and `port:3000` only match ports, `pid:1234` only a PID |
+| Show everything, open ports or connections | done | |
+| Right-click: Copy address, then the same actions as on Processes | done | "Show connections" on Processes and Details comes here |
