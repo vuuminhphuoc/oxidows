@@ -286,6 +286,7 @@ impl State {
                 _ => false,
             })
         });
+        crate::keys::keep_in_view(ui, &mut self.selected, cursor);
         let mut scroll_to = None;
         if let Some(new_k) = crate::keys::list_keys(ui, selectable.len(), cursor, |k| match lines[selectable[k]] {
             Line::User(i) => {
@@ -429,5 +430,37 @@ impl State {
             self.sort = SortBy::new(Col::User, false);
         }
         self.columns != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use taskmgr_core::Session;
+
+    use super::*;
+
+    #[test]
+    fn a_user_searched_away_is_not_selected() {
+        let session = |id, user: &str| Session {
+            id,
+            user: user.into(),
+            state: "Active".into(),
+            session_name: String::new(),
+            client_name: String::new(),
+        };
+        let sessions = Some(Arc::new(vec![session(1, "PC\\first"), session(2, "PC\\second")]));
+        let snap = Snapshot { sessions, ..Default::default() };
+        let ctx = crate::keys::test_context();
+        for (search, kept) in [("", true), ("first", true), ("second", false)] {
+            let mut page = State::new(Status::default(), Icons::new(&ctx), vec![Col::User, Col::Status], None, false);
+            page.selected = Some(1);
+            page.filter = search.into();
+            crate::keys::test_frames(&ctx, &[], |ui| {
+                page.show(ui, &snap);
+            });
+            assert_eq!(page.selected.is_some(), kept, "{search:?}");
+        }
     }
 }

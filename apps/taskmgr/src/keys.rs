@@ -130,10 +130,46 @@ pub fn list_keys(ui: &egui::Ui, n: usize, cursor: Option<usize>, names: impl Fn(
     list_keys_pure(n, cursor, ListNav::Prefix(&prefix), names)
 }
 
+/// Lets go of the selection when its row isn't in the table (`cursor`: where it is): searched away,
+/// folded away or gone. The commands and Delete act on the selected row, and must never reach one
+/// that isn't in view.
+pub fn keep_in_view<T>(ui: &egui::Ui, selected: &mut Option<T>, cursor: Option<usize>) {
+    if cursor.is_none() && selected.take().is_some() {
+        // The commands are already drawn: once more, without it.
+        ui.ctx().request_repaint();
+    }
+}
+
 fn clear_typeahead(ui: &egui::Ui, id: egui::Id) {
     ui.data_mut(|d| {
         d.remove_temp::<TypeAhead>(id);
     });
+}
+
+/// Draws a page twice without a screen, as the app does between two clicks; `keys` are pressed in
+/// the first frame.
+#[cfg(test)]
+pub fn test_frames(ctx: &egui::Context, keys: &[egui::Key], mut draw: impl FnMut(&mut egui::Ui)) {
+    for keys in [keys, &[]] {
+        let events = keys.iter().map(|&key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 660.0)));
+        let input = egui::RawInput { screen_rect, events: events.collect(), ..Default::default() };
+        ctx.run_ui(input, &mut draw).drop_without_applying_deltas();
+    }
+}
+
+/// A context with the app's fonts and styles, which the pages need.
+#[cfg(test)]
+pub fn test_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ui_common::theme::setup(&ctx, ui_common::theme::Theme::Light);
+    ctx
 }
 
 #[cfg(test)]
