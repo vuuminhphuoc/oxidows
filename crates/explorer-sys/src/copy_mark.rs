@@ -54,7 +54,8 @@ fn add(p: &Path, m: &Metadata, exact: bool, h: &mut DefaultHasher) -> io::Result
     (m.is_dir(), m.is_symlink(), m.created().ok()).hash(h);
     if !m.is_dir() {
         // A folder's own time also changes when something only looks into it.
-        return Ok((m.len(), m.modified()?).hash(h));
+        (m.len(), m.modified()?).hash(h);
+        return Ok(());
     }
     let all = entries(p)?;
     all.len().hash(h);
