@@ -24,7 +24,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+T, drag tab out) | ✅ | new/close/switch, middle-click; Ctrl+Shift+T reopens the last closed tabs with their history (as browsers do); drag along the bar reorders, drag away opens the tab in a new window |
 | Tab menu: Duplicate, Move to new window, Close other tabs, Close tabs to the right | ✅ | right-click on any tab |
 | Open in new window (Ctrl+N) | ✅ | |
-| Command-line argument opens a folder | ✅ | `oxi-explorer.exe <folder>` |
+| Command-line argument opens a folder | ✅ | `oxi-explorer.exe <folder>`; a zip file (or another archive Windows can show) opens like a folder, else it is selected in its folder |
 
 ## Network (SMB)
 

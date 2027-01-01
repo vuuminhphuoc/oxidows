@@ -2,7 +2,8 @@
 .SYNOPSIS
   End-to-end drag and drop check for oxi-explorer on a real desktop: a drag out of the file list
   into another program (a plain WinForms window), a drag from another program into the window, and
-  drags between the two panes of the split view. The mouse is driven with real input events, so the system's own drag loop runs.
+  drags between the two panes of the split view. Also what needs a real desktop: a click and Delete
+  while the app stalls, and a start with a zip file. The mouse is driven with real input events, so the system's own drag loop runs.
 
 .EXAMPLE
   ./scripts/dnd-test.ps1 -Exe target/release/oxi-explorer.exe -OutDir dnd
@@ -357,6 +358,86 @@ if (-not $toMain) { $failures += "split view: a file dragged from the split pane
 Get-Content $stderr2 -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { Write-Host "  split stderr: $_" }
 
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+# --- After a stall: a click on one file and Delete, both while the app can't answer -------
+Add-Type -Namespace Dnd -Name Nt -MemberDefinition @'
+[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);
+[DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);
+'@
+function Click-At($x, $y) { Mouse-To $x $y; Start-Sleep -Milliseconds 120; Mouse-Down; Start-Sleep -Milliseconds 60; Mouse-Up }
+function Press-Key($vk) { Key-Down $vk; Start-Sleep -Milliseconds 40; Key-Up $vk }
+# Long names, so that the pointer is on them (beside a name a drag selects with a rectangle).
+$stall = Join-Path $root "stall"
+New-Item -ItemType Directory -Force -Path $stall | Out-Null
+$stallLog = Join-Path $OutDir "explorer-stall-stderr.txt"
+foreach ($n in "a", "b", "c") { "stall $n" | Set-Content (Join-Path $stall "stall-sample-file-number-$n.txt") }
+"width=620`nheight=520`nmaximized=false`n" | Set-Content (Join-Path $cfgDir "explorer.ini")
+$p = Start-Process -FilePath $exePath -ArgumentList "`"$stall`"" -PassThru -RedirectStandardError $stallLog
+$end = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $end -and $p.MainWindowHandle -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+Start-Sleep -Seconds 3
+$hw = Oxi-Hwnd $p
+[Dnd.Win]::ShowWindow($hw, 9) | Out-Null
+[Dnd.Win]::MoveWindow($hw, 0, 0, $ow, $oh, $true) | Out-Null
+[Dnd.Win]::SetWindowPos($hw, [IntPtr]::new(-1), 0, 0, 0, 0, 0x0043) | Out-Null
+[Dnd.Win]::SetForegroundWindow($hw) | Out-Null
+Start-Sleep -Seconds 1
+# Which file is at which height: the app tells what a short drag takes along (see OXI_DND_DEBUG).
+$rows = @{}
+foreach ($y in 130..330 | Where-Object { $_ % 8 -eq 0 }) {
+    $seen = @(Select-String -Path $stallLog -Pattern "drag_source").Count
+    Mouse-To 330 $y; Start-Sleep -Milliseconds 120
+    Mouse-Down; Start-Sleep -Milliseconds 120
+    Mouse-Glide 330 $y 370 $y 8
+    Start-Sleep -Milliseconds 200
+    Mouse-Up; Start-Sleep -Milliseconds 400
+    $new = @(Select-String -Path $stallLog -Pattern "drag_source" | Select-Object -Skip $seen)
+    if ($new -and $new[-1].Line -match "stall-sample-file-number-[abc]\.txt") { $rows[$Matches[0]] = @($rows[$Matches[0]] | Where-Object { $_ }) + $y }
+}
+Shot "stall-rows"
+Dump-Shot "stall-rows"
+$rows.GetEnumerator() | ForEach-Object { Write-Host "  row: $($_.Key) at $($_.Value -join ',')" }
+$a = Join-Path $stall "stall-sample-file-number-a.txt"; $b = Join-Path $stall "stall-sample-file-number-b.txt"
+if (-not $rows["stall-sample-file-number-a.txt"] -or -not $rows["stall-sample-file-number-b.txt"]) {
+    $failures += "after a stall: the rows of the test files were not found"
+} else {
+    $ya = @($rows["stall-sample-file-number-a.txt"])[[int][Math]::Floor(@($rows["stall-sample-file-number-a.txt"]).Count / 2)]
+    $yb = @($rows["stall-sample-file-number-b.txt"])[[int][Math]::Floor(@($rows["stall-sample-file-number-b.txt"]).Count / 2)]
+    Click-At 330 $ya; Start-Sleep -Milliseconds 800
+    $p.Refresh()
+    [Dnd.Nt]::NtSuspendProcess($p.Handle) | Out-Null
+    try { Click-At 330 $yb; Start-Sleep -Milliseconds 80; Press-Key 0x2E; Start-Sleep -Milliseconds 300 }
+    finally { [Dnd.Nt]::NtResumeProcess($p.Handle) | Out-Null }
+    Start-Sleep -Seconds 4
+    Shot "after-stall"
+    Write-Host "after a stall (A selected, then a click on B and Delete): A there = $(Test-Path $a), B there = $(Test-Path $b)"
+    if (-not (Test-Path $a)) { $failures += "after a stall: Delete took the file selected before the click" }
+    if (-not (Test-Path $b)) { $failures += "after a stall: Delete took a file before it was seen to be selected" }
+    # The click did select B, and the next Delete is for it.
+    Press-Key 0x2E
+    $end = (Get-Date).AddSeconds(10)
+    while ((Test-Path $b) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }
+    Write-Host "Delete once more: A there = $(Test-Path $a), B there = $(Test-Path $b)"
+    if ((Test-Path $b) -or -not (Test-Path $a)) { $failures += "after a stall: the next Delete did not take the clicked file alone" }
+}
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+# --- Started with a zip file: that file is shown, not the Home page -----------------------
+$zip = Join-Path $root "started with.zip"
+Compress-Archive -Path (Join-Path $src $names[0]) -DestinationPath $zip -Force
+$p = Start-Process -FilePath $exePath -ArgumentList "`"$zip`"" -PassThru -RedirectStandardError (Join-Path $OutDir "explorer-zip-stderr.txt")
+$title = ""
+$end = (Get-Date).AddSeconds(20)
+while ((Get-Date) -lt $end -and $title -notlike "started with*") {
+    Start-Sleep -Milliseconds 250
+    $title = @([DndEnum]::Of([uint32]$p.Id) | ForEach-Object { ($_ -split '\|')[2] } | Where-Object { $_ -like "*File Explorer (oxidows)" })[0]
+}
+Start-Sleep -Seconds 1
+Shot "started-with-zip"
+Write-Host "started with a zip file: title '$title'"
+if ($title -notlike "started with*") { $failures += "started with a zip file: the window shows '$title'" }
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
 Get-Content $stderr -ErrorAction SilentlyContinue | Where-Object { $_ -match "dnd|drop target" } | Select-Object -Last 40 | ForEach-Object { Write-Host "  app: $_" }
 if ($failures) { $failures | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host "Drag and drop OK (list, drag out, drag in, split view)"
+Write-Host "Drag and drop OK (list, drag out, drag in, split view, keys after a stall, started with a zip)"

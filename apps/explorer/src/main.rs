@@ -8,6 +8,7 @@ mod gallery;
 mod grid;
 mod home;
 mod in_use;
+mod keys;
 mod menus;
 mod nearby;
 mod origin;
@@ -256,7 +257,7 @@ struct App {
     watch_cancel: Arc<AtomicBool>,
     /// A change was seen at this time; refresh once things settle (debounce bursts).
     changed_at: Option<Instant>,
-    ctrl_v_was_down: bool,
+    keyboard: keys::Keyboard,
     loading: bool,
     /// On refresh, keep showing the old listing until the first new batch arrives (no flicker).
     replace_on_next_batch: bool,
@@ -412,7 +413,14 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, start: PathBuf, settings: settings::Settings) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, settings: settings::Settings) -> Self {
+        let (start, select) = start.and_then(|p| start_place(p, settings.archives_as_folders)).unwrap_or_else(|| {
+            match settings.start_page {
+                // Like Explorer, open on Home or This PC per settings.
+                settings::StartPage::ThisPc => (PathBuf::from(explorer_core::THIS_PC), None),
+                settings::StartPage::Home => (PathBuf::from(explorer_core::HOME), None),
+            }
+        });
         let transparent = settings.transparency && ui_common::mica::is_supported();
         ui_common::setup_with_transparency(&cc.egui_ctx, settings.theme, transparent);
         // A new set of command bar buttons in a narrow window is drawn up to once per version
@@ -431,7 +439,7 @@ impl App {
             cancel: Arc::new(AtomicBool::new(false)),
             watch_cancel: Arc::new(AtomicBool::new(false)),
             changed_at: None,
-            ctrl_v_was_down: false,
+            keyboard: Default::default(),
             loading: false,
             replace_on_next_batch: false,
             list_error: None,
@@ -482,7 +490,7 @@ impl App {
             focus: focus::Focus::default(),
             scroll_to: None,
             home_seen: home::Seen::default(),
-            pending_select: None,
+            pending_select: select,
             pending_rename: false,
             renaming: None,
             new_items: None,
@@ -1837,15 +1845,9 @@ impl App {
             return self.go_or_open(p);
         }
         // `C:\a.zip` or `C:\a.zip\folder`: typed, so also when another app opens such files.
-        let archive = explorer_core::archive_path(&p, |a| {
-            self.persist.settings.archives_as_folders && a.is_file() && explorer_sys::shell_browses(a)
-        });
         if matches!(classify(&p), Place::Network | Place::Server(_)) || p.is_dir() {
             self.navigate(p);
-        } else if let Some(folder) = archive.filter(|f| {
-            explorer_core::archive_of(f).is_some_and(|a| explorer_core::shell_path(&a.to_string_lossy()) == *f)
-                || explorer_sys::shell_is_folder(f)
-        }) {
+        } else if let Some(folder) = archive_place(&p, self.persist.settings.archives_as_folders) {
             self.navigate(folder);
         } else if p.exists() {
             if let Err(e) = explorer_sys::open(&p) {
@@ -2608,12 +2610,22 @@ impl App {
         }
     }
 
+    /// Says that the keys of this frame did nothing.
+    fn ignore_keys(&mut self, inputs: &keys::Inputs) {
+        self.keyboard.ignored(inputs);
+        self.status = Some(keys::IGNORED.into());
+    }
+
     /// Keyboard shortcuts that apply when no text field has focus.
     fn handle_keys(&mut self, ui: &mut egui::Ui) {
         use egui::{Key, Modifiers};
         let text_focused = ui.ctx().memory(|m| m.focused().is_some());
         let alt = Modifiers::ALT;
         let ctrl = Modifiers::COMMAND;
+        let inputs = ui.input(|i| self.keyboard.read(i, explorer_sys::ctrl_v_down()));
+        if inputs.new_key() && self.status.as_deref() == Some(keys::IGNORED) {
+            self.status = None;
+        }
 
         // These work everywhere, even while typing in the search box.
         let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8];
@@ -2657,7 +2669,7 @@ impl App {
         }
         // With the split pane active, the keys act on its folder.
         if self.split_active() {
-            return self.split_keys(ui);
+            return self.split_keys(ui, &inputs);
         }
         if self.split.is_some() && !self.quick {
             // Ctrl+C reaches egui as a Copy event, not a key press, also with Alt held.
@@ -2667,7 +2679,11 @@ impl App {
                 (copy, i.consume_key(ctrl | alt, Key::M))
             });
             if copy || mv {
-                self.send_to_split(mv);
+                if inputs.one_key() {
+                    self.send_to_split(mv);
+                } else {
+                    self.ignore_keys(&inputs);
+                }
                 return;
             }
         }
@@ -2717,9 +2733,6 @@ impl App {
         if newdir {
             self.begin_new_folder();
         }
-        let ctrl_v = explorer_sys::ctrl_v_down();
-        let paste_pressed = ctrl_v && !self.ctrl_v_was_down;
-        self.ctrl_v_was_down = ctrl_v;
         if text_focused {
             return;
         }
@@ -2728,9 +2741,13 @@ impl App {
             self.split_switch_pane();
             return;
         }
-        if paste_pressed {
-            let c = self.cur.clone();
-            self.paste_into(c);
+        if inputs.paste_pressed {
+            if inputs.only_paste() {
+                let c = self.cur.clone();
+                self.paste_into(c);
+            } else {
+                self.ignore_keys(&inputs);
+            }
         }
 
         let n = self.view.len();
@@ -2745,7 +2762,7 @@ impl App {
             if !typing && !popup_open {
                 space = i.consume_key(Modifiers::NONE, Key::Space);
             }
-            let shift = i.modifiers.shift;
+            let shift = keys::move_shift(i);
             // In the icon views the arrows follow the grid (Left/Right too); in Details they
             // move up and down the list.
             let grid = self.grid_nav.as_ref().filter(|_| self.view_mode != ViewMode::Details && !on_home);
@@ -2815,7 +2832,7 @@ impl App {
                     // text paste there to avoid pasting twice.
                     egui::Event::Paste(_) if !cfg!(windows) => events.push("paste"),
                     egui::Event::Text(t) if space && t == " " => {}
-                    egui::Event::Text(t) if !i.modifiers.command => {
+                    egui::Event::Text(t) => {
                         let (buf, at) = &mut self.type_ahead;
                         if at.elapsed() > TYPE_AHEAD {
                             buf.clear();
@@ -2828,6 +2845,9 @@ impl App {
                 }
             }
         });
+        if inputs.keep_safe(&mut events) {
+            self.ignore_keys(&inputs);
+        }
         if space {
             self.toggle_quick();
         }
@@ -2994,6 +3014,8 @@ impl eframe::App for App {
 
         if self.dialog.is_none() {
             self.handle_keys(ui);
+        } else {
+            self.keyboard.skip();
         }
         self.update_view();
 
@@ -3688,6 +3710,31 @@ impl App {
     }
 }
 
+/// The place that shows `p`, an archive or a folder in one, like a folder: `C:\a.zip\sub`. `None` when
+/// Windows can't show it, or the setting is off.
+fn archive_place(p: &Path, archives_as_folders: bool) -> Option<PathBuf> {
+    let is_archive = |a: &Path| archives_as_folders && a.is_file() && explorer_sys::shell_browses(a);
+    let place = explorer_core::archive_path(p, is_archive)?;
+    let whole =
+        explorer_core::archive_of(&place).is_some_and(|a| explorer_core::shell_path(&a.to_string_lossy()) == place);
+    (whole || explorer_sys::shell_is_folder(&place)).then_some(place)
+}
+
+/// Where the path on the command line leads, and what to select there. An archive opens as if its
+/// path were typed; one that can't be shown like a folder is selected in the folder it is in.
+fn start_place(p: PathBuf, archives_as_folders: bool) -> Option<(PathBuf, Option<String>)> {
+    if p.is_dir() || classify(&p) != Place::Local {
+        return Some((p, None));
+    }
+    let p = std::path::absolute(p).ok()?;
+    if let Some(place) = archive_place(&p, archives_as_folders) {
+        return Some((place, None));
+    }
+    let name = p.file_name()?.to_str()?;
+    let dir = p.parent()?;
+    (explorer_core::is_archive_name(name) && p.is_file()).then(|| (dir.to_path_buf(), Some(name.to_owned())))
+}
+
 fn run(renderer: ui_common::Renderer) -> eframe::Result {
     // `--set-default` / `--restore-default`: change the default file manager without a window.
     if let Some((cmd, quiet)) = ui_common::default_app::command_from_args(std::env::args().skip(1)) {
@@ -3700,15 +3747,7 @@ fn run(renderer: ui_common::Renderer) -> eframe::Result {
         ));
     }
     let settings = settings::Settings::load();
-    let start = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir() || classify(p) != Place::Local)
-        // Like Explorer, open on Home or This PC per settings.
-        .unwrap_or_else(|| match settings.start_page {
-            settings::StartPage::ThisPc => PathBuf::from(explorer_core::THIS_PC),
-            settings::StartPage::Home => PathBuf::from(explorer_core::HOME),
-        });
+    let start = std::env::args_os().nth(1).map(PathBuf::from);
     let transparent = settings.transparency && ui_common::mica::is_supported();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("File Explorer (oxidows)")
@@ -3734,7 +3773,7 @@ fn run(renderer: ui_common::Renderer) -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewMode, restore_shift_delete};
+    use super::{ViewMode, restore_shift_delete, start_place};
     use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
 
     #[test]
@@ -3766,6 +3805,24 @@ mod tests {
         // The Cut key of some keyboards; Shift was released while another window had the focus.
         assert_eq!(seen(Modifiers::NONE, vec![Event::Cut]), cut);
         assert_eq!(seen(Modifiers::SHIFT, vec![Event::WindowFocused(false), Event::Cut]), cut);
+    }
+
+    /// With the setting off an archive is a file like any other, so this needs no shell.
+    #[test]
+    fn a_path_on_the_command_line() {
+        let dir = std::env::temp_dir().join(format!("oxi-start-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.zip")).unwrap();
+        for f in ["a b.zip", "note.txt"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let start = |name: &str| start_place(dir.join(name), false);
+        assert_eq!(start("folder.zip"), Some((dir.join("folder.zip"), None)));
+        assert_eq!(start("a b.zip"), Some((dir.clone(), Some("a b.zip".into()))));
+        // Anything else opens the start page, as before.
+        assert_eq!((start("note.txt"), start("gone.zip")), (None, None));
+        let home = std::path::PathBuf::from(explorer_core::HOME);
+        assert_eq!(start_place(home.clone(), true), Some((home, None)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
