@@ -2237,7 +2237,9 @@ impl App {
         self.run_shell_op(desc, move |hwnd| {
             let mut made = Vec::new();
             let r = f(hwnd, &mut made);
-            let after = undo::After::of((!made.is_empty()).then_some(undo::Undoable::Copied(made)));
+            let after = undo::After::of(
+                (!made.is_empty()).then(|| undo::Undoable::Copied(made.into_iter().map(undo::Copied::new).collect())),
+            );
             (r, with(after))
         });
     }
@@ -3723,9 +3725,16 @@ fn archive_place(p: &Path, archives_as_folders: bool) -> Option<PathBuf> {
 /// Where the path on the command line leads, and what to select there. An archive opens as if its
 /// path were typed; one that can't be shown like a folder is selected in the folder it is in.
 fn start_place(p: PathBuf, archives_as_folders: bool) -> Option<(PathBuf, Option<String>)> {
-    if p.is_dir() || classify(&p) != Place::Local {
+    let place = classify(&p);
+    if p.is_dir() || !matches!(place, Place::Local | Place::Unc { .. }) {
         return Some((p, None));
     }
+    // A folder of another computer may just need a sign-in first: the window says so.
+    let other = matches!(place, Place::Unc { .. }).then(|| (p.clone(), None));
+    archive_start(p, archives_as_folders).or(other)
+}
+
+fn archive_start(p: PathBuf, archives_as_folders: bool) -> Option<(PathBuf, Option<String>)> {
     let p = std::path::absolute(p).ok()?;
     if let Some(place) = archive_place(&p, archives_as_folders) {
         return Some((place, None));
@@ -3820,6 +3829,14 @@ mod tests {
         assert_eq!(start("a b.zip"), Some((dir.clone(), Some("a b.zip".into()))));
         // Anything else opens the start page, as before.
         assert_eq!((start("note.txt"), start("gone.zip")), (None, None));
+        // A share that can't be read, or whose computer is off, is still gone to.
+        #[cfg(windows)]
+        for unc in
+            [r"\\localhost\no-such-share", r"\\localhost\no-such-share\folder", r"\\localhost\no-such-share\a.zip"]
+        {
+            let unc = std::path::PathBuf::from(unc);
+            assert_eq!(start_place(unc.clone(), true), Some((unc, None)));
+        }
         let home = std::path::PathBuf::from(explorer_core::HOME);
         assert_eq!(start_place(home.clone(), true), Some((home, None)));
         std::fs::remove_dir_all(&dir).unwrap();

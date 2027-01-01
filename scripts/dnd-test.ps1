@@ -464,6 +464,17 @@ if (-not (Wait-Until { (Copies).Count -eq 1 })) {
     $gone = Wait-Until { (Copies).Count -eq 0 }
     Write-Host "same folder: Ctrl+Z took the copy away = $gone, original there = $(Test-Path $orig)"
     if (-not $gone) { $failures += "same folder: Ctrl+Z left the pasted copy"; Copies | Remove-Item }
+    if ($gone) {
+        # Done again and taken back again: Windows may give it another name this time.
+        Start-Sleep -Seconds 1
+        Press-Ctrl 0x59
+        $again = Wait-Until { (Copies).Count -eq 1 }
+        Start-Sleep -Seconds 1
+        Press-Ctrl 0x5A
+        $back = Wait-Until { (Copies).Count -eq 0 }
+        Write-Host "same folder: Ctrl+Y made it again = $again, Ctrl+Z took it away again = $back"
+        if (-not ($again -and $back)) { $failures += "same folder: Ctrl+Y, then Ctrl+Z" }
+    }
     # A copy that was worked on since is nobody's to take away.
     Start-Sleep -Seconds 1
     Press-Ctrl 0x56

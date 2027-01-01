@@ -20,14 +20,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      # TEMPORARY: the same desktop test on the released version, to see the faults happen.
-      - name: Released version
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.16.1 -p oxi-explorer.exe -D old
-          ./scripts/dnd-test.ps1 -Exe old/oxi-explorer.exe -OutDir dnd-old
       # rust-toolchain.toml pins the version; this installs it.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2

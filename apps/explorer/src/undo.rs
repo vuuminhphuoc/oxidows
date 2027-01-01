@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use explorer_sys::FileOp;
+use explorer_sys::{CopyMark, FileOp};
 
 use crate::{App, Msg};
 
@@ -22,10 +22,37 @@ pub enum Undoable {
     NewFolder(PathBuf),
     /// (where it was, where it went)
     Moved(Vec<(PathBuf, PathBuf)>),
-    /// (source, the copy made)
-    Copied(Vec<(PathBuf, PathBuf)>),
+    Copied(Vec<Copied>),
     /// Original paths now in the Recycle Bin.
     Recycled(Vec<PathBuf>),
+}
+
+/// A copy this window made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Copied {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// What `to` was when it was made. `None`: not certain, so Ctrl+Z leaves it.
+    mark: Option<CopyMark>,
+}
+
+impl Copied {
+    /// Call as soon as the copying is over, off the UI thread.
+    pub fn new((from, to): (PathBuf, PathBuf)) -> Self {
+        let mark = CopyMark::of(&to, on_disk(&from).then_some(&from)).ok();
+        Self { from, to, mark }
+    }
+
+    /// Nobody worked on the copy since, and it is not the only one left.
+    fn is_spare(&self) -> bool {
+        let original = !on_disk(&self.from) || std::fs::symlink_metadata(&self.from).is_ok();
+        original && self.mark.is_some_and(|m| m.still_fits(&self.to))
+    }
+}
+
+/// Not in an archive or on a phone.
+fn on_disk(p: &Path) -> bool {
+    !p.starts_with(explorer_core::SHELL)
 }
 
 /// What a finished operation means for Ctrl+Z.
@@ -36,6 +63,8 @@ pub enum After {
     Undo(Undoable),
     /// Ctrl+Y did it again: this can be taken back, and the steps after it can still be redone.
     Redone(Undoable),
+    /// Ctrl+Z took this back: Ctrl+Y can do it again.
+    Undone(Undoable),
     /// It changed, or may have changed, something that can't be taken back (files replaced, copied
     /// under another name, stopped by an error). The older steps go too: Ctrl+Z right after it would
     /// take back one of those instead.
@@ -73,8 +102,14 @@ impl Undoable {
 
 /// What a finished copy/move/recycle did, worked out from what existed before and after.
 /// Items that replaced or were renamed around an existing target are left out: they can't be
-/// put back exactly.
-pub fn record(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, pre_existing: &[bool]) -> Option<Undoable> {
+/// put back exactly. `renamed`: copies that got another name, as `explorer_sys::file_op` gives them.
+pub fn record(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    pre_existing: &[bool],
+    renamed: Vec<(PathBuf, PathBuf)>,
+) -> Option<Undoable> {
     let target = |s: &PathBuf| dest.and_then(|d| s.file_name().map(|n| d.join(n)));
     let made = || {
         sources
@@ -83,13 +118,17 @@ pub fn record(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, pre_existing
             .filter_map(|(s, &pre)| target(s).filter(|t| !pre && t.exists()).map(|t| (s.clone(), t)))
     };
     let rec = match op {
-        FileOp::Copy => Undoable::Copied(made().collect()),
+        FileOp::Copy => {
+            let renamed = renamed.into_iter().filter(|(_, t)| t.exists());
+            Undoable::Copied(made().chain(renamed).map(Copied::new).collect())
+        }
         FileOp::Move => Undoable::Moved(made().filter(|(s, _)| !s.exists()).collect()),
         FileOp::Recycle => Undoable::Recycled(sources.iter().filter(|s| !s.exists()).cloned().collect()),
         FileOp::Delete => return None,
     };
     let empty = match &rec {
-        Undoable::Copied(v) | Undoable::Moved(v) => v.is_empty(),
+        Undoable::Copied(v) => v.is_empty(),
+        Undoable::Moved(v) => v.is_empty(),
         Undoable::Recycled(v) => v.is_empty(),
         _ => false,
     };
@@ -120,6 +159,7 @@ impl App {
             After::Keep => {}
             After::Undo(u) => self.push_undo(u),
             After::Redone(u) => self.undo_stack.push(u),
+            After::Undone(u) => self.redo_stack.push(u),
             After::Lost => {
                 self.undo_stack.clear();
                 self.redo_stack.clear();
@@ -175,7 +215,10 @@ impl App {
         match self.apply(&u, true) {
             Ok(()) => {
                 self.status = Some(format!("Undo {}", u.label()));
-                self.redo_stack.push(u);
+                // Copies report which of them were taken back.
+                if !matches!(u, Undoable::Copied(_)) {
+                    self.redo_stack.push(u);
+                }
             }
             Err(e) => self.status = Some(format!("Could not undo {}: {e}", u.label())),
         }
@@ -233,12 +276,15 @@ impl App {
                 }
                 Ok(())
             }
-            (Undoable::Copied(pairs), true) => {
-                self.run_undo_op(FileOp::Recycle, pairs.iter().map(|(_, c)| c.clone()).collect(), None);
+            (Undoable::Copied(copies), true) => {
+                let copies = copies.clone();
+                self.in_background(move || {
+                    take_back(copies, |spare| explorer_sys::file_op(FileOp::Recycle, spare, None, &mut Vec::new()))
+                });
                 Ok(())
             }
-            (Undoable::Copied(pairs), false) => {
-                for (dir, srcs) in by_parent(pairs.iter().cloned()) {
+            (Undoable::Copied(copies), false) => {
+                for (dir, srcs) in by_parent(copies.iter().map(|c| (c.from.clone(), c.to.clone()))) {
                     // Out of an archive again.
                     if srcs.iter().any(|s| s.starts_with(explorer_core::SHELL)) {
                         self.run_shell_copy(String::new(), After::again, move |hwnd, made| {
@@ -287,13 +333,12 @@ impl App {
         desc: String,
         with: fn(After) -> After,
     ) {
-        self.ops_running += 1;
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        let work = move || {
+        self.in_background(move || {
             let left = |p: &&PathBuf| std::fs::symlink_metadata(p).is_err();
             let pre = snapshot_targets(&sources, dest.as_deref());
             let missing = sources.iter().filter(left).count();
-            let r = explorer_sys::file_op(op, &sources, dest.as_deref());
+            let mut renamed = Vec::new();
+            let r = explorer_sys::file_op(op, &sources, dest.as_deref(), &mut renamed);
             let gone = sources.iter().filter(left).count();
             // Skip in the Replace dialog still reports success: say what actually happened.
             let desc = if op == FileOp::Move && matches!(r, Ok(true)) && gone < sources.len() && !desc.is_empty() {
@@ -302,7 +347,7 @@ impl App {
                 desc
             };
             // Recorded even when cancelled part-way: whatever was done can be undone.
-            let rec = if r.is_ok() { record(op, &sources, dest.as_deref(), &pre) } else { None };
+            let rec = if r.is_ok() { record(op, &sources, dest.as_deref(), &pre, renamed) } else { None };
             let after = match op {
                 FileOp::Delete => After::Keep,
                 // Moved to where it is.
@@ -312,11 +357,43 @@ impl App {
                 FileOp::Recycle if gone == missing && r.is_ok() => After::Keep,
                 _ => After::of(rec),
             };
-            let _ = tx.send(Msg::OpDone(desc, r, with(after)));
+            (desc, r, with(after))
+        });
+    }
+
+    /// Runs `work` off the UI thread. It gives what to say, how it went and what it means for Ctrl+Z.
+    fn in_background(&mut self, work: impl FnOnce() -> (String, std::io::Result<bool>, After) + Send + 'static) {
+        self.ops_running += 1;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let work = move || {
+            let (desc, r, after) = work();
+            let _ = tx.send(Msg::OpDone(desc, r, after));
             ctx.request_repaint();
         };
         std::thread::Builder::new().name("file-op".into()).spawn(work).expect("spawn file-op thread");
     }
+}
+
+/// Ctrl+Z for copies: `recycle` gets those that are still as they were made, never an original nor a
+/// copy that was worked on since.
+fn take_back(
+    copies: Vec<Copied>,
+    recycle: impl FnOnce(&[PathBuf]) -> std::io::Result<bool>,
+) -> (String, std::io::Result<bool>, After) {
+    let there = |c: &Copied| std::fs::symlink_metadata(&c.to).is_ok();
+    let (spare, kept): (Vec<_>, Vec<_>) = copies.into_iter().filter(there).partition(Copied::is_spare);
+    let paths: Vec<PathBuf> = spare.iter().map(|c| c.to.clone()).collect();
+    let r = if paths.is_empty() { Ok(true) } else { recycle(&paths) };
+    let gone: Vec<Copied> = spare.into_iter().filter(|c| !there(c)).collect();
+    let desc = match &kept[..] {
+        [] => String::new(),
+        [c] => {
+            let name = c.to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            format!("Undo Copy: kept \"{name}\", it was changed since or its original is gone")
+        }
+        _ => format!("Undo Copy: kept {} items that were changed since or whose original is gone", kept.len()),
+    };
+    (desc, r, if gone.is_empty() { After::Keep } else { After::Undone(Undoable::Copied(gone)) })
 }
 
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -342,17 +419,68 @@ mod tests {
         std::fs::write(&b, "b").unwrap();
         std::fs::write(dst.join("b.txt"), "old").unwrap();
         let sources = vec![a.clone(), b.clone()];
+        let made = |v: &[(&PathBuf, PathBuf)]| {
+            Some(Undoable::Copied(v.iter().map(|(s, t)| Copied::new((s.to_path_buf(), t.clone()))).collect()))
+        };
         let pre = snapshot_targets(&sources, Some(&dst));
         assert_eq!(pre, [false, true]);
         // Pretend the copy ran: a was copied, b replaced the existing one.
         std::fs::copy(&a, dst.join("a.txt")).unwrap();
-        assert_eq!(
-            record(FileOp::Copy, &sources, Some(&dst), &pre),
-            Some(Undoable::Copied(vec![(a, dst.join("a.txt"))]))
-        );
+        assert_eq!(record(FileOp::Copy, &sources, Some(&dst), &pre, Vec::new()), made(&[(&a, dst.join("a.txt"))]));
+        // Copied into their own folder: only the copies, by the names Windows gave them.
+        let pre = snapshot_targets(&sources, Some(&src));
+        assert_eq!(record(FileOp::Copy, &sources, Some(&src), &pre, Vec::new()), None);
+        let named = src.join("a - Copy.txt");
+        std::fs::copy(&a, &named).unwrap();
+        let renamed = vec![(a.clone(), named.clone()), (b.clone(), src.join("never made.txt"))];
+        assert_eq!(record(FileOp::Copy, &sources, Some(&src), &pre, renamed), made(&[(&a, named)]));
         // Nothing moved (sources still exist): nothing to undo.
-        assert_eq!(record(FileOp::Move, &sources, Some(&dst), &pre), None);
-        assert_eq!(record(FileOp::Delete, &sources, None, &pre), None);
+        assert_eq!(record(FileOp::Move, &sources, Some(&dst), &pre, Vec::new()), None);
+        assert_eq!(record(FileOp::Delete, &sources, None, &pre, Vec::new()), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_untouched_copies_are_taken_back() {
+        let d = std::env::temp_dir().join(format!("oxi-take-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n);
+        let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let write = |n: &str, text: &str| {
+            std::fs::write(p(n), text).unwrap();
+            std::fs::File::options().write(true).open(p(n)).unwrap().set_modified(time).unwrap();
+        };
+        let copies: Vec<Copied> = ["spare", "edited", "lone", "thrown away"]
+            .iter()
+            .map(|n| {
+                write(&format!("{n}.txt"), n);
+                write(&format!("{n} - Copy.txt"), n);
+                Copied::new((p(&format!("{n}.txt")), p(&format!("{n} - Copy.txt"))))
+            })
+            .collect();
+        std::fs::write(p("edited - Copy.txt"), "my work").unwrap();
+        std::fs::remove_file(p("lone.txt")).unwrap();
+        std::fs::remove_file(p("thrown away - Copy.txt")).unwrap();
+        let bin = |paths: &[PathBuf]| {
+            assert_eq!(paths, [p("spare - Copy.txt")]);
+            paths.iter().try_for_each(std::fs::remove_file).map(|()| true)
+        };
+        let (desc, r, after) = take_back(copies.clone(), bin);
+        assert!(r.unwrap() && desc.contains("kept 2 items"), "{desc}");
+        assert_eq!(after, After::Undone(Undoable::Copied(vec![copies[0].clone()])));
+        assert_eq!(std::fs::read_to_string(p("edited - Copy.txt")).unwrap(), "my work");
+        assert!(["spare.txt", "edited.txt", "lone - Copy.txt", "thrown away.txt"].iter().all(|n| p(n).exists()));
+        // Nothing of ours is left there.
+        let (desc, r, after) = take_back(copies[1..3].to_vec(), |_| panic!("nothing to take away"));
+        assert!(r.unwrap() && !desc.is_empty() && after == After::Keep);
+        // The original under the copy's name is still the original.
+        write("spare - Copy.txt", "spare");
+        let again = vec![Copied::new((p("spare.txt"), p("spare - Copy.txt")))];
+        std::fs::remove_file(p("spare - Copy.txt")).unwrap();
+        std::fs::rename(p("spare.txt"), p("spare - Copy.txt")).unwrap();
+        write("spare.txt", "spare");
+        assert_eq!(take_back(again, |_| panic!("the original")).2, After::Keep);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -184,8 +184,32 @@ fn copy_move_recycle_delete() {
     assert_eq!(fs::read(dst.join("inner").join("two.txt")).unwrap(), b"22");
 
     // Copy into the same folder makes "one - Copy.txt" rather than failing.
-    assert!(file_op_silent(FileOp::Copy, &[dst.join("one.txt")], Some(&dst)).unwrap());
-    assert_eq!(names(&dst).len(), 3, "{:?}", names(&dst));
+    // And Windows' own engine tells the names, which Ctrl+Z needs: in its own language, and never one
+    // that was there.
+    fs::write(dst.join("two.txt"), b"2").unwrap();
+    let both = [dst.join("one.txt"), dst.join("two.txt"), dst.join("inner")];
+    let mut all = names(&dst);
+    for round in 1..=2 {
+        let mut renamed = Vec::new();
+        assert!(explorer_sys::file_op_silent_named(FileOp::Copy, &both, Some(&dst), &mut renamed).unwrap());
+        println!("copied into their own folder: {renamed:?}");
+        assert_eq!(renamed.iter().map(|(from, _)| from.clone()).collect::<Vec<_>>(), both);
+        for (from, to) in &renamed {
+            let name = to.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(to.parent() == Some(&dst) && to.exists() && !all.contains(&name), "{to:?}");
+            all.push(name);
+            let mark = explorer_sys::CopyMark::of(to, Some(from)).unwrap();
+            assert!(mark.still_fits(to) && !mark.still_fits(from), "{to:?}");
+        }
+        all.sort();
+        assert_eq!((names(&dst), all.len()), (all.clone(), 3 + 3 * round));
+    }
+    // An ordinary copy gives no names.
+    let mut renamed = Vec::new();
+    let other = d.join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(explorer_sys::file_op_silent_named(FileOp::Copy, &both, Some(&other), &mut renamed).unwrap());
+    assert_eq!(renamed, []);
 
     let moved = d.join("moved");
     fs::create_dir(&moved).unwrap();

@@ -40,10 +40,12 @@ pub use name_order::{use_windows_name_order, windows_name_cmp};
 #[cfg(not(windows))]
 pub fn use_windows_name_order() {}
 
+mod copy_mark;
 #[cfg(windows)]
 #[doc(hidden)]
 pub mod fast_windows;
 pub mod fastops;
+pub use copy_mark::CopyMark;
 mod walk;
 pub use walk::walk_parallel;
 #[cfg(windows)]
@@ -750,14 +752,32 @@ pub fn set_fast_file_ops(on: bool) {
 /// Windows' engine or, for many files where nothing needs asking, the quick way. Windows shows its
 /// own progress and "replace or skip" dialogs. Returns `Ok(false)` when the user cancelled part of
 /// it.
-pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
-    imp::file_op(op, sources, dest, true)
+///
+/// Copies into the folder the files are in get another name ("a - Copy.txt"): `renamed` gets (the
+/// item, its copy) for each of them, also when it was cancelled part-way.
+pub fn file_op(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, true, renamed)
 }
 
 /// Like [`file_op`] but never shows UI: no progress, no confirmation, existing targets are
 /// overwritten. For tests and scripted use.
 pub fn file_op_silent(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
-    imp::file_op(op, sources, dest, false)
+    file_op_silent_named(op, sources, dest, &mut Vec::new())
+}
+
+/// [`file_op_silent`] with the new names, as in [`file_op`].
+pub fn file_op_silent_named(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, false, renamed)
 }
 
 /// Blocks until `dir`'s contents change (a file or folder added, removed, renamed, resized or
