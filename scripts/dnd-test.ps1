@@ -366,10 +366,11 @@ Add-Type -Namespace Dnd -Name Nt -MemberDefinition @'
 '@
 function Click-At($x, $y) { Mouse-To $x $y; Start-Sleep -Milliseconds 120; Mouse-Down; Start-Sleep -Milliseconds 60; Mouse-Up }
 function Press-Key($vk) { Key-Down $vk; Start-Sleep -Milliseconds 40; Key-Up $vk }
+# Long names, so that the pointer is on them (beside a name a drag selects with a rectangle).
 $stall = Join-Path $root "stall"
 New-Item -ItemType Directory -Force -Path $stall | Out-Null
 $stallLog = Join-Path $OutDir "explorer-stall-stderr.txt"
-foreach ($n in "a", "b", "c") { "stall $n" | Set-Content (Join-Path $stall "stall-$n.txt") }
+foreach ($n in "a", "b", "c") { "stall $n" | Set-Content (Join-Path $stall "stall-sample-file-number-$n.txt") }
 "width=620`nheight=520`nmaximized=false`n" | Set-Content (Join-Path $cfgDir "explorer.ini")
 $p = Start-Process -FilePath $exePath -ArgumentList "`"$stall`"" -PassThru -RedirectStandardError $stallLog
 $end = (Get-Date).AddSeconds(30)
@@ -391,16 +392,17 @@ foreach ($y in 130..330 | Where-Object { $_ % 8 -eq 0 }) {
     Start-Sleep -Milliseconds 200
     Mouse-Up; Start-Sleep -Milliseconds 400
     $new = @(Select-String -Path $stallLog -Pattern "drag_source" | Select-Object -Skip $seen)
-    if ($new -and $new[-1].Line -match "stall-[abc]\.txt") { $rows[$Matches[0]] = @($rows[$Matches[0]] | Where-Object { $_ }) + $y }
+    if ($new -and $new[-1].Line -match "stall-sample-file-number-[abc]\.txt") { $rows[$Matches[0]] = @($rows[$Matches[0]] | Where-Object { $_ }) + $y }
 }
 Shot "stall-rows"
+Dump-Shot "stall-rows"
 $rows.GetEnumerator() | ForEach-Object { Write-Host "  row: $($_.Key) at $($_.Value -join ',')" }
-$a = Join-Path $stall "stall-a.txt"; $b = Join-Path $stall "stall-b.txt"
-if (-not $rows["stall-a.txt"] -or -not $rows["stall-b.txt"]) {
+$a = Join-Path $stall "stall-sample-file-number-a.txt"; $b = Join-Path $stall "stall-sample-file-number-b.txt"
+if (-not $rows["stall-sample-file-number-a.txt"] -or -not $rows["stall-sample-file-number-b.txt"]) {
     $failures += "after a stall: the rows of the test files were not found"
 } else {
-    $ya = @($rows["stall-a.txt"])[[int][Math]::Floor(@($rows["stall-a.txt"]).Count / 2)]
-    $yb = @($rows["stall-b.txt"])[[int][Math]::Floor(@($rows["stall-b.txt"]).Count / 2)]
+    $ya = @($rows["stall-sample-file-number-a.txt"])[[int][Math]::Floor(@($rows["stall-sample-file-number-a.txt"]).Count / 2)]
+    $yb = @($rows["stall-sample-file-number-b.txt"])[[int][Math]::Floor(@($rows["stall-sample-file-number-b.txt"]).Count / 2)]
     Click-At 330 $ya; Start-Sleep -Milliseconds 800
     $p.Refresh()
     [Dnd.Nt]::NtSuspendProcess($p.Handle) | Out-Null

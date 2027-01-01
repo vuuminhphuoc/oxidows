@@ -23,8 +23,8 @@ jobs:
       # TEMPORARY: the same desktop test on the released version, to see the faults happen.
       - name: Released version
         shell: pwsh
-        continue-on-error: true
         env:
+          DND_DUMP: "1"
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download v0.16.0 -p oxi-explorer.exe -D old
