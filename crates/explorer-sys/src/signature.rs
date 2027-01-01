@@ -1,5 +1,7 @@
 //! Who signed a program, asked from Windows (what Properties > Digital Signatures shows). The file
-//! is only read, and nothing goes over the network: no revocation lists are fetched.
+//! is only read, and nothing goes over the network: no revocation lists are fetched, and neither are
+//! root certificates, which Windows otherwise downloads when a program first needs one. So an honest
+//! signature can come back as "can't confirm" on a PC that hasn't met its root yet.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -86,7 +88,7 @@ fn embedded(path: &OsStr, file: &File) -> io::Result<Signature> {
         TRUST_E_BAD_DIGEST => Signature::Changed,
         CERT_E_EXPIRED => Signature::Expired(who),
         CERT_E_REVOKED | TRUST_E_EXPLICIT_DISTRUST => Signature::Revoked(who),
-        CERT_E_UNTRUSTEDROOT | CERT_E_CHAINING | TRUST_E_SUBJECT_NOT_TRUSTED => Signature::Untrusted(who),
+        CERT_E_UNTRUSTEDROOT | CERT_E_CHAINING | TRUST_E_SUBJECT_NOT_TRUSTED => Signature::Unconfirmed(who),
         other => return Err(io::Error::from_raw_os_error(other)),
     })
 }

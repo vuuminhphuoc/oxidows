@@ -134,8 +134,9 @@ pub enum Signature {
     Changed,
     Expired(String),
     Revoked(String),
-    /// Signed with a certificate this PC doesn't trust, often a home-made one.
-    Untrusted(String),
+    /// This PC can't follow the certificate to one it trusts. Often a home-made one, but also an
+    /// honest one whose root Windows hasn't downloaded yet, as it does when a program first needs it.
+    Unconfirmed(String),
 }
 
 impl Signature {
@@ -150,13 +151,18 @@ impl Signature {
             Self::Changed => "Changed after it was signed".into(),
             Self::Expired(who) => format!("Certificate expired{}", names(who)),
             Self::Revoked(who) => format!("Its certificate was withdrawn{}", names(who)),
-            Self::Untrusted(who) => format!("Windows doesn't trust its signature{}", names(who)),
+            Self::Unconfirmed(who) => format!("This PC can't confirm who signed it{}", names(who)),
         }
     }
 
     /// Worth a warning, not just a remark.
     pub fn bad(&self) -> bool {
-        matches!(self, Self::Changed | Self::Revoked(_) | Self::Untrusted(_))
+        matches!(self, Self::Changed | Self::Revoked(_))
+    }
+
+    /// Goes before the site it is from: whoever reads only the start must not miss it.
+    pub fn first(&self) -> bool {
+        self.bad() || matches!(self, Self::Unconfirmed(_))
     }
 }
 
@@ -322,9 +328,10 @@ mod tests {
         assert_eq!(Signature::Signed(String::new()).line(), "Signed");
         assert!(Signature::Changed.bad() && !Signature::None.bad());
         // A home-made certificate can name anybody: the warning comes before the name.
-        let fake = Signature::Untrusted("Microsoft Corporation".into());
-        assert_eq!(fake.line(), "Windows doesn't trust its signature: it names Microsoft Corporation");
-        assert!(fake.bad());
+        let fake = Signature::Unconfirmed("Microsoft Corporation".into());
+        assert_eq!(fake.line(), "This PC can't confirm who signed it: it names Microsoft Corporation");
+        // But it may be honest, so it is no accusation.
+        assert!(fake.first() && !fake.bad());
         for s in [fake, Signature::Revoked("Microsoft".into()), Signature::Expired("Microsoft".into())] {
             assert!(!s.line().starts_with("Signed") && s.line().find("Microsoft") > Some(15), "{s:?}");
         }

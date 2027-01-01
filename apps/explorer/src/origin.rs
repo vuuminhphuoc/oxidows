@@ -30,8 +30,8 @@ impl Origin {
             return Some((w.clone(), true));
         }
         let signature = self.signature.as_ref().and_then(|s| s.as_ref().ok()).filter(|_| program);
-        if let Some(s) = signature.filter(|s| s.bad()) {
-            return Some((s.line(), true));
+        if let Some(s) = signature.filter(|s| s.first()) {
+            return Some((s.line(), s.bad()));
         }
         summary(signature, self.mark.as_ref()?, crate::menus::MOST).map(|text| (text, false))
     }
@@ -155,6 +155,10 @@ impl OriginDialog {
                     ui.end_row();
                 }
             });
+            if let Some(text) = hint(&found) {
+                ui.add_space(8.0);
+                ui.label(text);
+            }
             ui.add_space(8.0);
             ui.label(RichText::new("Read from the file on this PC. Nothing was sent anywhere.").weak());
             ui.add_space(10.0);
@@ -169,6 +173,14 @@ impl OriginDialog {
         });
         !close && !modal.should_close()
     }
+}
+
+/// What to do about a signature that says neither yes nor no.
+fn hint(found: &Origin) -> Option<&'static str> {
+    matches!(found.signature, Some(Ok(Signature::Unconfirmed(_)))).then_some(
+        "Anybody can make a signature like this, but Windows may also just not know an honest maker yet. \
+         Properties > Digital Signatures > Details lets Windows look it up.",
+    )
 }
 
 /// The table in the window; `None` as a value is still being found out.
@@ -235,12 +247,16 @@ mod tests {
         assert!(!quick_to_check(Path::new("//server/a/setup.exe"), 1, &drives));
     }
 
-    /// A home-made certificate that names Microsoft is a warning, and says so before the name.
+    /// A home-made certificate that names Microsoft can't pass for Microsoft's: the doubt comes
+    /// first, before the site too. It is no warning, since a real one can look the same.
     #[test]
-    fn a_made_up_signer_is_a_warning() {
-        let fake = origin("", None, Some(Signature::Untrusted("Microsoft Corporation".into())));
+    fn a_signer_that_cannot_be_confirmed() {
+        let web = "ZoneId=3\nHostUrl=https://a.vn/x";
+        let fake = origin(web, None, Some(Signature::Unconfirmed("Microsoft Corporation".into())));
         let (text, bad) = fake.line(true).unwrap();
-        assert!(bad && text.starts_with("Windows doesn't trust its signature"), "{text}");
+        assert!(!bad && text.starts_with("This PC can't confirm who signed it"), "{text}");
+        assert!(hint(&fake).is_some_and(|t| t.contains("Digital Signatures")));
+        assert_eq!(hint(&origin(web, None, Some(Signature::Signed("A".into())))), None);
     }
 
     #[test]
