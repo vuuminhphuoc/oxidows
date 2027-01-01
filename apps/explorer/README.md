@@ -65,7 +65,7 @@ cargo build --release -p oxi-explorer                                  # on Wind
 cargo build --release -p oxi-explorer --target x86_64-pc-windows-gnu   # cross from Linux (needs mingw-w64)
 ```
 
-`oxi-explorer.exe <folder>` opens that folder. `OXI_EXPLORER_TIMING=1` prints how long the first listing took,
+`oxi-explorer.exe <folder>` opens that folder; a zip file opens like one. `OXI_EXPLORER_TIMING=1` prints how long the first listing took,
 `OXI_EXPLORER_NEARBY=1` opens the Nearby sharing window at start, `OXI_EXPLORER_QUICK=<file>` quick look on that file.
 `cargo run -p oxi-share --example peer -- "Name" [files]` runs a stand-in LocalSend device for testing.
 `OXI_EXPLORER_IN_USE=<file>` asks at start which apps have that file open.

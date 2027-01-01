@@ -1135,7 +1135,7 @@ impl App {
     }
 
     /// Keys while the split pane is the active one. Returns after handling them all.
-    pub fn split_keys(&mut self, ui: &mut Ui) {
+    pub fn split_keys(&mut self, ui: &mut Ui, inputs: &crate::keys::Inputs) {
         use egui::{Key, Modifiers};
         let Some(mut s) = self.split.take() else { return };
         let ctx = ui.ctx().clone();
@@ -1187,10 +1187,11 @@ impl App {
         if newdir {
             s.new_folder(self);
         }
-        if to_other {
+        if (to_other || move_other) && !inputs.one_key() {
+            self.status = Some(crate::keys::IGNORED.into());
+        } else if to_other {
             s.run(self, Cmd::CopyToOther, &ctx);
-        }
-        if move_other {
+        } else if move_other {
             s.run(self, Cmd::MoveToOther, &ctx);
         }
         let ctrl_v = explorer_sys::ctrl_v_down();
@@ -1200,8 +1201,10 @@ impl App {
             self.split = Some(s);
             return;
         }
-        if paste_pressed {
+        if paste_pressed && inputs.only_paste() {
             s.run(self, Cmd::Paste, &ctx);
+        } else if paste_pressed {
+            self.status = Some(crate::keys::IGNORED.into());
         }
         let n = s.view.len();
         let mut moved: Option<(usize, bool)> = None;
@@ -1278,6 +1281,9 @@ impl App {
                 }
             }
         });
+        if inputs.keep_safe(&mut events) {
+            self.status = Some(crate::keys::IGNORED.into());
+        }
         if let Some((pos, extend)) = moved {
             if extend {
                 s.select_range(pos)
