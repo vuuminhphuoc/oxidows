@@ -336,11 +336,21 @@ fn details(app: &mut App, ui: &mut Ui) {
         })
         .collect();
 
+    // Only the mark and the first bytes: checking a signature reads the whole file.
+    let origin = if cfg!(windows) && crate::origin::worth_asking(&e, &path) {
+        app.origins.get(&path, (e.size, e.modified), false, &app.ctx)
+    } else {
+        crate::origin::Origin::default()
+    };
     let kind = Kind::of(&e);
     let utc_offset = app.utc_offset;
     let group_th = explorer_core::group_thousands(e.size);
 
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        if let Some(w) = &origin.warning {
+            ui.colored_label(ui.visuals().error_fg_color, w);
+            ui.add_space(6.0);
+        }
         egui::Grid::new("details-single-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             // General file properties
             if !e.is_dir {
@@ -358,6 +368,11 @@ fn details(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new("Attributes").weak());
             ui.label(format_attributes(e.attrs));
             ui.end_row();
+            if let Some(text) = origin.mark.as_ref().and_then(|m| m.line()) {
+                ui.label(RichText::new("Download").weak());
+                ui.add(egui::Label::new(text).wrap());
+                ui.end_row();
+            }
 
             // Image specific
             if matches!(kind, Some(Kind::Picture)) {

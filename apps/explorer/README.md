@@ -21,6 +21,9 @@ A fast Windows File Explorer written in Rust, with every feature of the Windows 
   drag and drop in, between and out of the window, Properties, Open in Terminal.
 - **Zip files** (and rar, 7z, tar on Windows 11) open like folders in the same window, to look at and copy out of
 - **What is using this?** on an item's menu lists the apps that have it, or a file in it, open
+- **Where is this from?** on a file's menu: the site it was downloaded from and who signed it, with a
+  warning for a program that passes for a document (`invoice.pdf.exe`, or a program named `photo.jpg`).
+  Read from the file on this PC; nothing is sent anywhere.
 - **Search**: filter as you type, Enter searches subfolders through the Windows Search index
   (file contents, `kind:`, `date:`), with its own walk where the index is missing.
 - **Places**: Recycle Bin (restore, empty), Home with recent files, Libraries, Gallery, OneDrive
@@ -66,3 +69,4 @@ cargo build --release -p oxi-explorer --target x86_64-pc-windows-gnu   # cross f
 `OXI_EXPLORER_NEARBY=1` opens the Nearby sharing window at start, `OXI_EXPLORER_QUICK=<file>` quick look on that file.
 `cargo run -p oxi-share --example peer -- "Name" [files]` runs a stand-in LocalSend device for testing.
 `OXI_EXPLORER_IN_USE=<file>` asks at start which apps have that file open.
+`OXI_EXPLORER_ORIGIN=<file>` opens "Where is this from?" for that file at start.

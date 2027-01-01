@@ -133,6 +133,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Compress to ZIP / extract | ✅ | through the shell menu |
 | Properties dialog (Alt+Enter) | ✅ | the shell's own |
 | "What is using this?" on an item's menu: the apps that have it, or a file in it, open | ✅ | not in Explorer, which only names the app after an operation failed; asks Restart Manager, does not find an app that only has the folder as its current directory |
+| "Where is this from?" on a file's menu, and in the details pane: download site, signer, programs passing for documents | ✅ | Explorer has the signer in Properties and no site; reads the Mark of the Web, the first bytes and Windows' own signature check, without going online. Files that are only in the cloud are left alone, and the split pane's menu doesn't have it |
 | Open in Terminal | ✅ | Windows Terminal, else cmd |
 | Shell context menu (all handlers: 7-Zip, Git, Send to, …) | ✅ | `IContextMenu3`, Shift for extended verbs; background menu (New ▸, Paste, …) too |
 | Create shortcut | ✅ | through the shell menu |

@@ -868,3 +868,52 @@ fn everything_search_if_running() {
     // Read from disk after Everything answered (it doesn't index these by default).
     assert!(entry.created > 0 && !entry.hidden);
 }
+
+/// Signatures in the file (explorer.exe), through a catalog (most of System32), and none at all.
+#[test]
+fn signatures_are_read() {
+    use explorer_core::origin::Signature;
+    let _g = guard("signatures_are_read");
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+    for file in ["explorer.exe", r"System32\notepad.exe", r"System32\kernel32.dll"] {
+        match explorer_sys::signature(&windows.join(file)).expect(file) {
+            Signature::Signed(who) => assert!(who.contains("Microsoft"), "{file}: {who}"),
+            other => panic!("{file}: {other:?}"),
+        }
+    }
+    let me = std::env::current_exe().unwrap();
+    assert_eq!(explorer_sys::signature(&me).unwrap(), Signature::None);
+
+    // One byte changed: no longer what Microsoft signed. And nothing keeps the file open.
+    let dir = scratch("signature");
+    let copy = dir.join("explorer.exe");
+    let mut bytes = fs::read(windows.join("explorer.exe")).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(&copy, bytes).unwrap();
+    let changed = explorer_sys::signature(&copy).unwrap();
+    assert!(!matches!(changed, Signature::Signed(_)), "{changed:?}");
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(explorer_sys::signature(&copy).is_err());
+}
+
+#[test]
+fn download_marks_and_disguises_are_read() {
+    let _g = guard("download_marks_and_disguises_are_read");
+    let dir = scratch("origin");
+    let doc = dir.join("Hóa đơn.pdf");
+    fs::copy(std::env::current_exe().unwrap(), &doc).unwrap();
+    assert_eq!(explorer_sys::mark_of(&doc), explorer_core::origin::Mark::default());
+    let mut stream = doc.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://files.example.vn/a?b=1\r\n").unwrap();
+    let mark = explorer_sys::mark_of(&doc);
+    assert!(mark.downloaded());
+    assert_eq!(mark.line().as_deref(), Some("From files.example.vn"));
+    assert_eq!(explorer_sys::zone_of(&doc), Some(3));
+    assert_eq!(explorer_sys::disguise_of(&doc, true).as_deref(), Some("This is a program, although its name says PDF"));
+    let real = dir.join("real.pdf");
+    fs::write(&real, b"%PDF-1.7 nothing to see").unwrap();
+    assert_eq!(explorer_sys::disguise_of(&real, true), None);
+    fs::remove_dir_all(&dir).unwrap();
+}
