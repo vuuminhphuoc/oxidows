@@ -153,7 +153,7 @@ What Windows 11 File Explorer does, and where `oxi-explorer` stands. Matched by 
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Recycle Bin (browse, restore, empty) | ✅ | reads `$Recycle.Bin` `$I` records; original location and date deleted columns |
-| Home: Quick access, Favorites, Recent | 🟡 | 3 collapsible sections; Quick access folder tile grid with pin markers & frequent folders counter (ranking unit-tested); Favorites table with Add/Remove starred files; Recent files table; collapsed state and lists persisted in explorer.ini |
+| Home: Quick access, Favorites, Recent | 🟡 | 3 collapsible sections; Quick access folder tile grid with pin markers & frequent folders counter (ranking unit-tested); Favorites table with Add/Remove starred files; Recent files table (click or keys select a row, Ctrl+A only the rows on the screen); collapsed state and lists persisted in explorer.ini |
 | Libraries, Gallery | 🟡 | Libraries read with IShellLibrary, folders merged; Gallery photo view with justified rows (pure layout unit-tested), Ctrl+wheel scaling, month headings with sticky header, timeline scrubber (pure helper unit-tested), Collection folders dropdown in command bar; ordered by date modified (Date taken is not read yet); viewed on Linux with placeholder thumbnails only, not on Windows |
 | OneDrive status | ✅ | overlays on cloud files, plus a Status column (available when online / on this device / always available) |
 | Control Panel and other shell namespaces | ✅ | `::shell\<parsing name>` folders listed with IShellItem; shell:ControlPanelFolder in the address bar; items open with their default verb |

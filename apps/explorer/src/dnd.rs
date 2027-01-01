@@ -109,7 +109,14 @@ impl App {
     /// Call for each item that can be dragged.
     pub fn drag_source(&mut self, name: &str) {
         if !self.selected.contains(name) {
-            self.selected = HashSet::from([name.to_string()]);
+            match self.view.iter().position(|&i| self.entries[i].name == name) {
+                Some(pos) => self.select_only(pos),
+                None => self.selected = HashSet::from([name.to_string()]),
+            }
+        }
+        // A row at the edge can be dragged by what shows of it.
+        if self.selected.len() > 1 && self.selection_out_of_sight("dragged") {
+            return;
         }
         let paths = self.selected_paths();
         if !paths.is_empty() {
