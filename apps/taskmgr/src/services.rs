@@ -142,6 +142,7 @@ impl State {
         let sort = self.sort;
         view.sort_by(|a, b| sort.apply(sort.key.cmp(a, b)).then_with(|| cmp_text(&a.name, &b.name)));
         let cursor = self.selected.as_ref().and_then(|name| view.iter().position(|s| &s.name == name));
+        crate::keys::keep_in_view(ui, &mut self.selected, cursor);
         let mut scroll_to = None;
         if let Some(new_i) = crate::keys::list_keys(ui, view.len(), cursor, |k| view[k].name.clone()) {
             self.selected = Some(view[new_i].name.clone());
@@ -217,6 +218,34 @@ impl State {
         }
         if let Some((name, a)) = action {
             self.run(name, a);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn a_service_searched_away_is_not_selected() {
+        let service = |name: &str| Service {
+            name: name.into(),
+            display_name: String::new(),
+            state: ServiceState::Running,
+            pid: 0,
+            group: String::new(),
+        };
+        let services = Some(Arc::new(vec![service("first"), service("second")]));
+        let snap = Snapshot { services, ..Default::default() };
+        let ctx = crate::keys::test_context();
+        for (search, kept) in [("", true), ("first", true), ("second", false)] {
+            let mut page = State::new(Status::default(), ctx.clone(), None);
+            page.selected = Some("first".into());
+            page.filter = search.into();
+            crate::keys::test_frames(&ctx, &[], |ui| page.show(ui, &snap));
+            assert_eq!(page.selected.is_some(), kept, "{search:?}");
         }
     }
 }

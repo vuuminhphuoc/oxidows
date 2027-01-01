@@ -459,10 +459,6 @@ impl State {
         let before = self.columns.clone();
         self.column_picker(ui.ctx());
 
-        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
-        {
-            self.end_selected(rows);
-        }
         let f = self.filter.trim().to_lowercase();
         let mut view: Vec<&ProcessRow> = rows
             .iter()
@@ -477,7 +473,13 @@ impl State {
         let sort = self.sort;
         view.sort_by(|a, b| sort.apply(sort.key.cmp(a, b)).then(a.pid.cmp(&b.pid)));
 
-        let cursor = self.selected.as_ref().and_then(|(pid, _)| view.iter().position(|p| p.pid == *pid));
+        let cursor =
+            self.selected.as_ref().and_then(|(pid, name)| view.iter().position(|p| p.pid == *pid && p.name == *name));
+        crate::keys::keep_in_view(ui, &mut self.selected, cursor);
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
+        {
+            self.end_selected(rows);
+        }
         if let Some(new_i) = crate::keys::list_keys(ui, view.len(), cursor, |k| view[k].name.clone()) {
             let p = view[new_i];
             self.selected = Some((p.pid, p.name.clone()));
@@ -617,5 +619,24 @@ mod tests {
     #[test]
     fn cpu_time() {
         assert_eq!(format_cpu_time(36_610_000_000), "1:01:01");
+    }
+
+    #[test]
+    fn delete_ends_only_a_process_in_view() {
+        // PIDs no process has, so that ending one only leaves a message.
+        let row = |pid, name: &str| ProcessRow { pid, name: name.into(), ..Default::default() };
+        let processes = vec![row(4_200_000_000, "first.exe"), row(4_200_000_100, "second.exe")];
+        let snap = Snapshot { processes, ..Default::default() };
+        let ctx = crate::keys::test_context();
+        for (search, in_view) in [("", true), ("first", true), ("second", false)] {
+            let mut page = State::new(Status::default(), Icons::new(&ctx), vec![Col::Name, Col::Pid], None, false);
+            page.select(4_200_000_000, &snap);
+            page.filter = search.into();
+            crate::keys::test_frames(&ctx, &[egui::Key::Delete], |ui| {
+                page.show(ui, &snap);
+            });
+            assert_eq!(page.status.msg.lock().expect("no panic").is_some(), in_view, "{search:?}");
+            assert!(page.selected.is_none(), "{search:?}");
+        }
     }
 }

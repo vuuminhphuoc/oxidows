@@ -514,10 +514,6 @@ impl State {
     pub fn show(&mut self, ui: &mut Ui, snap: &Snapshot) -> bool {
         let before_cols = self.columns.clone();
         let rows = &snap.processes;
-        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
-        {
-            self.end_selected(rows);
-        }
         ui.add_space(4.0);
 
         let view = sorted_view(rows, &self.filter, self.sort.key, self.sort.descending);
@@ -577,13 +573,18 @@ impl State {
             })
             .collect();
 
-        let cursor = self.selected.as_ref().and_then(|(pid, _)| {
+        let cursor = self.selected.as_ref().and_then(|(pid, name)| {
             selectable.iter().position(|&line_idx| match &lines[line_idx] {
-                Line::Row(i) | Line::Child(i) => rows[*i].pid == *pid,
-                Line::App(root, _, _) => rows[*root].pid == *pid,
+                Line::Row(i) | Line::Child(i) | Line::App(i, _, _) => rows[*i].pid == *pid && rows[*i].name == *name,
                 Line::Header(..) => false,
             })
         });
+
+        crate::keys::keep_in_view(ui, &mut self.selected, cursor);
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
+        {
+            self.end_selected(rows);
+        }
 
         let line_name = |k: usize| -> String {
             let line_idx = selectable[k];
@@ -884,5 +885,91 @@ impl State {
         if let Some((pid, name)) = self.selected.take() {
             request_end(&self.status, rows, pid, &name);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::Key;
+
+    use super::*;
+    use crate::keys::{test_context, test_frames};
+
+    /// PIDs no process has, so that ending one only leaves a message.
+    const APP: u32 = 4_200_000_000;
+    const CHILD: u32 = 4_200_000_100;
+    const OTHER: u32 = 4_200_000_200;
+
+    fn snapshot() -> Snapshot {
+        let row = |pid, parent_pid, name: &str, has_window| ProcessRow {
+            pid,
+            parent_pid,
+            name: name.into(),
+            has_window,
+            ..Default::default()
+        };
+        let processes = vec![
+            row(APP, 0, "first.exe", true),
+            row(CHILD, APP, "helper.exe", false),
+            row(OTHER, 0, "second.exe", false),
+        ];
+        Snapshot { processes, ..Default::default() }
+    }
+
+    fn page(ctx: &egui::Context, group: bool, selected: (u32, &str)) -> State {
+        let columns = vec![PCol::Cpu, PCol::Memory];
+        let mut page = State::new(Status::default(), Icons::new(ctx), group, false, columns, None, false);
+        page.selected = Some((selected.0, selected.1.into()));
+        page
+    }
+
+    fn ended(page: &State) -> bool {
+        page.status.msg.lock().expect("no panic").is_some()
+    }
+
+    #[test]
+    fn delete_ends_only_a_process_in_view() {
+        let (ctx, snap) = (test_context(), snapshot());
+        for group in [false, true] {
+            for (search, in_view) in [("", true), ("first", true), ("second", false), ("nothing", false)] {
+                let mut page = page(&ctx, group, (APP, "first.exe"));
+                page.filter = search.into();
+                test_frames(&ctx, &[Key::Delete], |ui| {
+                    page.show(ui, &snap);
+                });
+                assert_eq!(ended(&page), in_view, "{search:?}, grouped: {group}");
+                assert!(page.selected.is_none(), "{search:?}, grouped: {group}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_selection_stays_only_while_its_row_is_shown() {
+        let (ctx, snap) = (test_context(), snapshot());
+        let kept = |page: &mut State| {
+            test_frames(&ctx, &[], |ui| {
+                page.show(ui, &snap);
+            });
+            page.selected.is_some()
+        };
+        // Searched away, and back: nothing is selected any more.
+        let mut p = page(&ctx, false, (APP, "first.exe"));
+        assert!(kept(&mut p));
+        p.filter = "second".into();
+        assert!(!kept(&mut p));
+        p.filter.clear();
+        assert!(!kept(&mut p));
+        // A process folded into its app, then a folded group.
+        let mut p = page(&ctx, true, (CHILD, "helper.exe"));
+        p.expanded.insert(APP);
+        assert!(kept(&mut p));
+        p.expanded.clear();
+        assert!(!kept(&mut p));
+        let mut p = page(&ctx, true, (OTHER, "second.exe"));
+        assert!(kept(&mut p));
+        p.collapsed = [true; 3];
+        assert!(!kept(&mut p));
+        // Another program that got the PID.
+        assert!(!kept(&mut page(&ctx, false, (APP, "gone.exe"))));
     }
 }

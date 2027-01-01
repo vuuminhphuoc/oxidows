@@ -279,6 +279,7 @@ impl State {
             ui.label("No startup apps found.");
         }
         let cursor = self.selected.and_then(|sel| view.iter().position(|&i| i == sel));
+        crate::keys::keep_in_view(ui, &mut self.selected, cursor);
         let mut scroll_to = None;
         if let Some(new_k) = crate::keys::list_keys(ui, view.len(), cursor, |k| items[view[k]].name.clone()) {
             self.selected = Some(view[new_k]);
@@ -385,5 +386,35 @@ impl State {
             self.sort = SortBy::new(Col::Name, false);
         }
         self.columns != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_searched_away_is_not_selected() {
+        let item = |name: &str| StartupItem {
+            name: name.into(),
+            command: String::new(),
+            location: String::new(),
+            enabled: true,
+            per_user: true,
+            publisher: String::new(),
+            startup_type: String::new(),
+            disabled_time: None,
+        };
+        let (ctx, snap) = (crate::keys::test_context(), Snapshot::default());
+        for (search, kept) in [("", true), ("first", true), ("second", false)] {
+            let mut page = State::new(Status::default(), vec![Col::Name, Col::Status], None);
+            page.items = Some(vec![item("first"), item("second")]);
+            page.selected = Some(0);
+            page.filter = search.into();
+            crate::keys::test_frames(&ctx, &[], |ui| {
+                page.show(ui, &snap);
+            });
+            assert_eq!(page.selected.is_some(), kept, "{search:?}");
+        }
     }
 }
