@@ -1588,6 +1588,8 @@ pub enum Action {
     Share,
     /// Which apps have the selected items open.
     InUse,
+    /// "Where is this from?" for one file.
+    Origin(PathBuf),
 }
 
 pub fn file_list(app: &mut App, ui: &mut Ui) {
@@ -2285,6 +2287,9 @@ pub fn file_list(app: &mut App, ui: &mut Ui) {
             let paths = app.selected_paths();
             app.dialog = Some(Dialog::InUse(crate::in_use::InUseDialog::new(paths, ui.ctx())));
         }
+        Some(Action::Origin(path)) => {
+            app.dialog = Some(Dialog::Origin(crate::origin::OriginDialog::new(path, ui.ctx())));
+        }
         Some(Action::CopyPath) => app.copy_as_path(ui.ctx()),
         Some(Action::QuickLook) => app.toggle_quick(),
         Some(Action::Rename) => app.begin_rename(),
@@ -2464,6 +2469,11 @@ pub fn dialog(app: &mut App, ui: &mut Ui) {
             }
         }
         Dialog::InUse(window) => {
+            if window.show(ui) {
+                app.dialog = Some(d);
+            }
+        }
+        Dialog::Origin(window) => {
             if window.show(ui) {
                 app.dialog = Some(d);
             }

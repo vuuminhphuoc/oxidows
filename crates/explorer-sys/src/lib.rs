@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub use explorer_core::Entry;
+use explorer_core::origin::{self, Mark};
 
 #[cfg(windows)]
 mod windows;
@@ -59,6 +60,8 @@ mod shell_menu;
 mod shell_new;
 #[cfg(windows)]
 mod shell_ns;
+#[cfg(windows)]
+mod signature;
 #[cfg(windows)]
 mod thumbs;
 #[cfg(windows)]
@@ -115,19 +118,41 @@ pub fn has_preview_handler(ext: &str) -> bool {
 /// The security zone a downloaded file came from (its Mark of the Web: the `Zone.Identifier`
 /// stream): 3 = Internet, 4 = Restricted. `None` when it has none (made locally, FAT drives).
 pub fn zone_of(path: &Path) -> Option<u32> {
+    mark_of(path).zone
+}
+
+/// The whole mark: the zone, and the addresses the file came from where the browser wrote them.
+pub fn mark_of(path: &Path) -> Mark {
+    // Elsewhere this is just the name of a file that doesn't exist.
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let text = read_start(Path::new(&stream), 64 * 1024).unwrap_or_default();
+    Mark::parse(&String::from_utf8_lossy(&text))
+}
+
+fn read_start(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(max as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Why this file may pass for something it is not ([`origin::disguise`]), from its name and first
+/// bytes.
+pub fn disguise_of(path: &Path, downloaded: bool) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let head = read_start(path, origin::HEAD).unwrap_or_default();
+    origin::disguise(&name, &head, downloaded)
+}
+
+/// Who signed a program. Blocking: Windows reads the whole file.
+pub fn signature(path: &Path) -> io::Result<origin::Signature> {
     #[cfg(windows)]
-    {
-        use std::io::Read;
-        let mut stream = path.as_os_str().to_owned();
-        stream.push(":Zone.Identifier");
-        let mut text = String::new();
-        std::fs::File::open(stream).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
-        explorer_core::parse_zone_id(&text)
-    }
+    return signature::signature(path);
     #[cfg(not(windows))]
     {
         let _ = path;
-        None
+        Err(io::Error::new(io::ErrorKind::Unsupported, "only Windows can tell"))
     }
 }
 
