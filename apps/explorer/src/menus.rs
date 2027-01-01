@@ -34,7 +34,8 @@ impl ItemInfo {
         let origin_known = shell && crate::origin::worth_asking(e, &path);
         let origin = if origin_known {
             let program = explorer_core::origin::can_be_signed(&ext);
-            app.origins.get(&path, (e.size, e.modified), program, &app.ctx).line(program)
+            let check = program && crate::origin::quick_to_check(&path, e.size, &app.drives);
+            app.origins.get(&path, (e.size, e.modified), check, &app.ctx).line(program)
         } else {
             None
         };
@@ -185,9 +186,11 @@ pub fn item(ui: &mut Ui, info: &ItemInfo, action: &mut Option<Action>) {
     }
 }
 
+/// The longest sentence for a menu, in characters.
+pub const MOST: usize = 56;
+
 /// As much of a sentence as fits a menu.
 fn shorten(text: &str) -> String {
-    const MOST: usize = 56;
     if text.chars().count() <= MOST {
         return text.to_owned();
     }

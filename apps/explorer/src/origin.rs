@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, RichText, Ui};
 use explorer_core::Entry;
 use explorer_core::fastops::CLOUD_ATTRS;
-use explorer_core::origin::{Mark, Signature, can_be_signed};
+use explorer_core::origin::{Mark, Signature, can_be_signed, summary};
+use explorer_sys::{Drive, DriveKind};
 
 /// What is known of one file so far.
 #[derive(Clone, Default)]
@@ -32,14 +33,7 @@ impl Origin {
         if let Some(s) = signature.filter(|s| s.bad()) {
             return Some((s.line(), true));
         }
-        let site = self.mark.as_ref()?.line();
-        let text = match (site, signature) {
-            (Some(site), Some(s)) => format!("{site}. {}", s.line()),
-            (Some(site), None) => site,
-            (None, Some(s)) => s.line(),
-            (None, None) => return None,
-        };
-        Some((text, false))
+        summary(signature, self.mark.as_ref()?, crate::menus::MOST).map(|text| (text, false))
     }
 }
 
@@ -105,6 +99,14 @@ fn look(path: PathBuf, with_signature: bool, found: Arc<Mutex<Origin>>, ctx: egu
 /// one would download it.
 pub fn worth_asking(e: &Entry, path: &Path) -> bool {
     !e.is_dir && e.attrs & CLOUD_ATTRS == 0 && path.is_absolute() && !path.starts_with(explorer_core::SHELL)
+}
+
+/// Whether the menu may check the signature by itself. Windows reads the whole file for that, so
+/// only a file of ordinary size on a disk in this PC: a right-click must not pull an installer over
+/// the network. The window checks any file, because there somebody asked.
+pub fn quick_to_check(path: &Path, size: u64, drives: &[Drive]) -> bool {
+    const MOST: u64 = 256 << 20;
+    size <= MOST && drives.iter().any(|d| d.kind == DriveKind::Fixed && path.starts_with(&d.root))
 }
 
 /// The open window.
@@ -216,10 +218,29 @@ mod tests {
         assert_eq!(Origin::default().line(true), None);
         assert_eq!(origin("", None, None).line(false), None);
         assert_eq!(origin(web, None, None).line(true), Some(("From a.vn".into(), false)));
-        assert_eq!(origin(web, None, signed()).line(true), Some(("From a.vn. Signed by A".into(), false)));
+        assert_eq!(origin(web, None, signed()).line(true), Some(("Signed by A. From a.vn".into(), false)));
         assert_eq!(origin("", None, signed()).line(true), Some(("Signed by A".into(), false)));
         assert_eq!(origin(web, Some("Look out"), signed()).line(true), Some(("Look out".into(), true)));
         assert!(origin(web, None, Some(Signature::Changed)).line(true).is_some_and(|(_, bad)| bad));
+    }
+
+    #[test]
+    fn a_right_click_reads_no_large_or_distant_file() {
+        let drive = |root: &str, kind| Drive { root: root.into(), label: String::new(), kind, total: 0, free: 0 };
+        let drives = [drive("/disk", DriveKind::Fixed), drive("/share", DriveKind::Network)];
+        assert!(quick_to_check(Path::new("/disk/a/setup.exe"), 90 << 20, &drives));
+        assert!(!quick_to_check(Path::new("/disk/a/setup.exe"), 1 << 30, &drives));
+        assert!(!quick_to_check(Path::new("/share/a/setup.exe"), 1, &drives));
+        // A server's folder, which is on none of the drives.
+        assert!(!quick_to_check(Path::new("//server/a/setup.exe"), 1, &drives));
+    }
+
+    /// A home-made certificate that names Microsoft is a warning, and says so before the name.
+    #[test]
+    fn a_made_up_signer_is_a_warning() {
+        let fake = origin("", None, Some(Signature::Untrusted("Microsoft Corporation".into())));
+        let (text, bad) = fake.line(true).unwrap();
+        assert!(bad && text.starts_with("Windows doesn't trust its signature"), "{text}");
     }
 
     #[test]

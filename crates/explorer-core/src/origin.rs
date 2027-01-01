@@ -139,22 +139,69 @@ pub enum Signature {
 }
 
 impl Signature {
+    /// What is wrong comes before the name: anybody can make a certificate that says "Microsoft",
+    /// and a narrow menu cuts the end off.
     pub fn line(&self) -> String {
         let by = |who: &str| if who.is_empty() { String::new() } else { format!(" by {who}") };
+        let names = |who: &str| if who.is_empty() { String::new() } else { format!(": it names {who}") };
         match self {
             Self::None => "Not signed".into(),
             Self::Signed(who) => format!("Signed{}", by(who)),
             Self::Changed => "Changed after it was signed".into(),
-            Self::Expired(who) => format!("Signed{}, with a certificate that has expired", by(who)),
-            Self::Revoked(who) => format!("Signed{}, with a certificate that was withdrawn", by(who)),
-            Self::Untrusted(who) => format!("Signed{}, but Windows doesn't trust the certificate", by(who)),
+            Self::Expired(who) => format!("Certificate expired{}", names(who)),
+            Self::Revoked(who) => format!("Its certificate was withdrawn{}", names(who)),
+            Self::Untrusted(who) => format!("Windows doesn't trust its signature{}", names(who)),
         }
     }
 
     /// Worth a warning, not just a remark.
     pub fn bad(&self) -> bool {
-        matches!(self, Self::Changed | Self::Revoked(_))
+        matches!(self, Self::Changed | Self::Revoked(_) | Self::Untrusted(_))
     }
+}
+
+/// The signature and the site in `most` characters. Both come from whoever made the file, so what
+/// gets cut must not change the meaning: of a name the end, of a site the front, because its owner
+/// is at the end ("github.com.evil.example" is not GitHub).
+pub fn summary(signature: Option<&Signature>, mark: &Mark, most: usize) -> Option<String> {
+    let len = |s: &str| s.chars().count();
+    let join = |signature: &str, from: &str| {
+        let stop = if signature.ends_with(['.', '…']) { "" } else { "." };
+        format!("{signature}{stop} {from}")
+    };
+    let (signature, from) = match (signature.map(Signature::line), mark.line()) {
+        (None, None) => return None,
+        (Some(s), None) => return Some(cut_end(&s, most)),
+        (s, Some(from)) => (s, from),
+    };
+    let whole = signature.as_ref().map_or_else(|| from.clone(), |s| join(s, &from));
+    if len(&whole) <= most {
+        return Some(whole);
+    }
+    let host = [&mark.url, &mark.page].into_iter().flatten().find_map(|u| site_of(u));
+    let host = host.unwrap_or_else(|| "the internet".to_owned());
+    // "From ", and ". " before it.
+    let Some(s) = signature else { return Some(format!("From {}", cut_front(&host, most.saturating_sub(5)))) };
+    let s = cut_end(&s, most.saturating_sub(7 + len(&host).min(24)));
+    let room = most.saturating_sub(7 + len(&s));
+    Some(join(&s, &format!("From {}", cut_front(&host, room))))
+}
+
+fn cut_end(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", start.trim_end())
+}
+
+fn cut_front(text: &str, most: usize) -> String {
+    let n = text.chars().count();
+    if n <= most {
+        return text.to_owned();
+    }
+    let end: String = text.chars().skip(n - most.saturating_sub(1).min(n)).collect();
+    format!("…{end}")
 }
 
 #[cfg(test)]
@@ -239,10 +286,48 @@ mod tests {
     }
 
     #[test]
+    fn a_short_summary_keeps_its_meaning() {
+        let mark = |url: &str| Mark { zone: Some(3), url: Some(url.into()), page: None };
+        let by = |who: &str| Signature::Signed(who.into());
+        let fits = |s: Option<String>| {
+            let s = s.unwrap();
+            assert!(s.chars().count() <= 56, "{s}");
+            s
+        };
+        let github = mark("https://github.com/x");
+        assert_eq!(summary(None, &Mark::default(), 56), None);
+        assert_eq!(fits(summary(None, &github, 56)), "From github.com");
+        assert_eq!(fits(summary(Some(&by("GitHub, Inc.")), &github, 56)), "Signed by GitHub, Inc. From github.com");
+        assert_eq!(fits(summary(Some(&by("A")), &github, 56)), "Signed by A. From github.com");
+        assert_eq!(fits(summary(Some(&Signature::None), &Mark::default(), 56)), "Not signed");
+        // The owner of a long address stays in view, and so does "Not signed".
+        let long = mark("https://github.com.releases.download.latest.version.setup.evil.example/x");
+        let s = fits(summary(None, &long, 56));
+        assert!(s.starts_with("From …") && s.ends_with(".evil.example"), "{s}");
+        let s = fits(summary(Some(&Signature::None), &long, 56));
+        assert!(s.starts_with("Not signed. From …") && s.ends_with(".evil.example"), "{s}");
+        // A long signer's name doesn't push the site out.
+        let s = fits(summary(Some(&by("A Company With A Very Long Name Indeed, International, Ltd.")), &long, 56));
+        assert!(s.starts_with("Signed by A Comp") && s.ends_with(".evil.example"), "{s}");
+        let s = fits(summary(Some(&by("A Company With A Very Long Name Indeed, International, Ltd.")), &github, 56));
+        assert!(s.ends_with("… From github.com"), "{s}");
+        // Two sites that don't fit: the one the file is from.
+        let two = Mark { page: Some("https://a-long-name-for-a-page.example.org/".into()), ..long };
+        assert!(fits(summary(None, &two, 56)).ends_with(".evil.example"));
+    }
+
+    #[test]
     fn signature_wording() {
         assert_eq!(Signature::Signed("GitHub, Inc.".into()).line(), "Signed by GitHub, Inc.");
         assert_eq!(Signature::Signed(String::new()).line(), "Signed");
         assert!(Signature::Changed.bad() && !Signature::None.bad());
+        // A home-made certificate can name anybody: the warning comes before the name.
+        let fake = Signature::Untrusted("Microsoft Corporation".into());
+        assert_eq!(fake.line(), "Windows doesn't trust its signature: it names Microsoft Corporation");
+        assert!(fake.bad());
+        for s in [fake, Signature::Revoked("Microsoft".into()), Signature::Expired("Microsoft".into())] {
+            assert!(!s.line().starts_with("Signed") && s.line().find("Microsoft") > Some(15), "{s:?}");
+        }
         assert!(can_be_signed("EXE") && !can_be_signed("pdf"));
     }
 }
