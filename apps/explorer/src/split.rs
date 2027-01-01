@@ -1111,6 +1111,9 @@ impl App {
             self.status = Some("Open a folder in the other pane first".into());
             return;
         }
+        if mv && self.selection_out_of_sight("moved") {
+            return;
+        }
         let paths = self.selected_paths();
         self.send_to(paths, dest, mv);
     }

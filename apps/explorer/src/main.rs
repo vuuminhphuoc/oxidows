@@ -2073,7 +2073,7 @@ impl App {
         }
     }
 
-    /// The files on the Home page come from everywhere, so none is deleted, cut or dragged along
+    /// The files on the Home page come from everywhere, so none is deleted, cut, moved or dragged along
     /// without having been seen. `true` when a selected one isn't on the screen: the page scrolls
     /// to it, and the status bar tells that nothing was `done`.
     pub fn selection_out_of_sight(&mut self, done: &str) -> bool {

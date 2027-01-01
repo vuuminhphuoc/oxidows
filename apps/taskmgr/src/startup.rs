@@ -147,12 +147,24 @@ fn sorted(items: &[StartupItem], cost: &[Option<(u64, u64)>], running: &[bool], 
     v
 }
 
+/// Which entry of the list this is: its name, where it is registered and what it starts. Its place
+/// in the list changes when the list is read again and an app has come or gone.
+type Entry = (String, String, String);
+
+fn entry(it: &StartupItem) -> Entry {
+    (it.name.clone(), it.location.clone(), it.command.clone())
+}
+
+fn is_entry(it: &StartupItem, (name, location, command): &Entry) -> bool {
+    it.name == *name && it.location == *location && it.command == *command
+}
+
 pub struct State {
     pub(crate) filter: String,
     items: Option<Vec<StartupItem>>,
     pub sort: SortBy<Col>,
     pub columns: Vec<Col>,
-    selected: Option<usize>,
+    selected: Option<Entry>,
     bios_ms: Option<u32>,
     status: Status,
     /// CPU time (100 ns) and disk I/O bytes per startup exe (lower-case path), from the first
@@ -205,7 +217,8 @@ impl State {
             self.measure(snap);
         }
         let items = self.items.get_or_insert_with(taskmgr_sys::startup_items);
-        let sel = self.selected.and_then(|i| items.get(i));
+        let at = self.selected.as_ref().and_then(|s| items.iter().position(|it| is_entry(it, s)));
+        let sel = at.map(|i| &items[i]);
         let can_enable = sel.is_some_and(|s| !s.enabled);
         let can_disable = sel.is_some_and(|s| s.enabled);
 
@@ -214,7 +227,7 @@ impl State {
             (ui_common::Icon::Close, "Disable", can_disable, false),
         ] {
             if c.button(icon, label, can, "").clicked()
-                && let Some(i) = self.selected
+                && let Some(i) = at
             {
                 self.set_enabled(i, on);
             }
@@ -278,11 +291,11 @@ impl State {
         if items.is_empty() {
             ui.label("No startup apps found.");
         }
-        let cursor = self.selected.and_then(|sel| view.iter().position(|&i| i == sel));
+        let cursor = self.selected.as_ref().and_then(|s| view.iter().position(|&i| is_entry(&items[i], s)));
         crate::keys::keep_in_view(ui, &mut self.selected, cursor);
         let mut scroll_to = None;
         if let Some(new_k) = crate::keys::list_keys(ui, view.len(), cursor, |k| items[view[k]].name.clone()) {
-            self.selected = Some(view[new_k]);
+            self.selected = Some(entry(&items[view[new_k]]));
             scroll_to = Some(new_k);
         }
         let cols = self.columns.clone();
@@ -304,7 +317,7 @@ impl State {
                 body.rows(table::ROW, view.len(), |mut row| {
                     let i = view[row.index()];
                     let it = &items[i];
-                    row.set_selected(self.selected == Some(i));
+                    row.set_selected(self.selected.as_ref().is_some_and(|s| is_entry(it, s)));
                     for &c in &cols {
                         row.col(|ui| match c {
                             Col::Name => {
@@ -348,7 +361,7 @@ impl State {
                     }
                     let resp = row.response();
                     if table::picked(&resp) {
-                        self.selected = Some(i);
+                        self.selected = Some(entry(it));
                     }
                     table::row_menu(&resp, i, |ui, &i| {
                         let Some(it) = items.get(i) else {
@@ -393,9 +406,8 @@ impl State {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_app_searched_away_is_not_selected() {
-        let item = |name: &str| StartupItem {
+    fn item(name: &str) -> StartupItem {
+        StartupItem {
             name: name.into(),
             command: String::new(),
             location: String::new(),
@@ -404,12 +416,36 @@ mod tests {
             publisher: String::new(),
             startup_type: String::new(),
             disabled_time: None,
-        };
+        }
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_app_when_the_list_changes() {
+        let (ctx, snap) = (crate::keys::test_context(), Snapshot::default());
+        let mut page = State::new(Status::default(), vec![Col::Name, Col::Status], None);
+        page.selected = Some(entry(&item("second")));
+        for (names, kept) in [
+            ("first second", true),
+            ("second third", true),
+            ("before first second third", true),
+            ("first third", false),
+            ("first second", false),
+        ] {
+            page.items = Some(names.split(' ').map(item).collect());
+            crate::keys::test_frames(&ctx, &[], |ui| {
+                page.show(ui, &snap);
+            });
+            assert_eq!(page.selected, kept.then(|| entry(&item("second"))), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn an_app_searched_away_is_not_selected() {
         let (ctx, snap) = (crate::keys::test_context(), Snapshot::default());
         for (search, kept) in [("", true), ("first", true), ("second", false)] {
             let mut page = State::new(Status::default(), vec![Col::Name, Col::Status], None);
             page.items = Some(vec![item("first"), item("second")]);
-            page.selected = Some(0);
+            page.selected = Some(entry(&item("first")));
             page.filter = search.into();
             crate::keys::test_frames(&ctx, &[], |ui| {
                 page.show(ui, &snap);
