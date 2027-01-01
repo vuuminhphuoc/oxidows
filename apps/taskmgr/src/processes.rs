@@ -834,7 +834,7 @@ impl State {
                         });
                     }
                     let resp = row.response();
-                    if resp.clicked() {
+                    if table::picked(&resp) {
                         self.selected = Some((p.pid, p.name.clone()));
                     }
                     // Actions on a grouped app act on its root process, not the totals row.
@@ -971,5 +971,23 @@ mod tests {
         assert!(!kept(&mut p));
         // Another program that got the PID.
         assert!(!kept(&mut page(&ctx, false, (APP, "gone.exe"))));
+    }
+
+    #[test]
+    fn delete_ends_what_was_right_clicked() {
+        let (ctx, snap) = (test_context(), snapshot());
+        let mut page = page(&ctx, false, (APP, "first.exe"));
+        page.selected = None;
+        let shown = |page: &State| {
+            let msg = page.status.msg.lock().expect("no panic").as_ref().map(|(text, _)| text.clone());
+            (page.selected.as_ref().map(|(pid, _)| *pid), msg)
+        };
+        let draw = |page: &mut State, ui: &mut Ui| {
+            page.show(ui, &snap);
+        };
+        let rows = (APP, OTHER);
+        let [with_menu, after] = crate::keys::test_right_click_then_delete(&ctx, &mut page, rows, draw, shown);
+        assert_eq!(with_menu, (Some(OTHER), None), "the menu keeps the key");
+        assert!(after.0.is_none() && after.1.as_ref().is_some_and(|m| m.contains("second.exe")), "{after:?}");
     }
 }

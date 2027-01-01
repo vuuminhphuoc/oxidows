@@ -146,6 +146,13 @@ fn clear_typeahead(ui: &egui::Ui, id: egui::Id) {
     });
 }
 
+/// Draws one frame of a page without a screen.
+#[cfg(test)]
+pub fn test_frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) {
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 660.0)));
+    ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, draw).drop_without_applying_deltas();
+}
+
 /// Draws a page twice without a screen, as the app does between two clicks; `keys` are pressed in
 /// the first frame.
 #[cfg(test)]
@@ -158,10 +165,54 @@ pub fn test_frames(ctx: &egui::Context, keys: &[egui::Key], mut draw: impl FnMut
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         });
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 660.0)));
-        let input = egui::RawInput { screen_rect, events: events.collect(), ..Default::default() };
-        ctx.run_ui(input, &mut draw).drop_without_applying_deltas();
+        test_frame(ctx, events.collect(), &mut draw);
     }
+}
+
+/// Selects the row of `first` with a click, right-clicks that of `second`, and presses Delete twice:
+/// with the menu open, and after Esc. Returns what was selected and the message on the status line
+/// each time. Nothing may be selected yet.
+#[cfg(test)]
+pub fn test_right_click_then_delete<P>(
+    ctx: &egui::Context,
+    page: &mut P,
+    (first, second): (u32, u32),
+    draw: impl Fn(&mut P, &mut egui::Ui),
+    state: impl Fn(&P) -> (Option<u32>, Option<String>),
+) -> [(Option<u32>, Option<String>); 2] {
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
+
+    let click = |page: &mut P, pos: Pos2, button: PointerButton| {
+        let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(pos)], vec![press(true)], vec![press(false)], vec![]] {
+            test_frame(ctx, events, |ui| draw(page, ui));
+        }
+    };
+    // Upwards, so that both rows are found before a click reaches the header.
+    let mut at = [None; 2];
+    for y in (40..200).rev().step_by(6) {
+        let pos = pos2(40.0, y as f32);
+        click(page, pos, PointerButton::Primary);
+        for (at, pid) in at.iter_mut().zip([first, second]) {
+            if at.is_none() && state(page).0 == Some(pid) {
+                *at = Some(pos);
+            }
+        }
+        if at.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let [Some(first_at), Some(second_at)] = at else { panic!("rows not found: {at:?}") };
+    click(page, first_at, PointerButton::Primary);
+    assert_eq!(state(page), (Some(first), None));
+    click(page, second_at, PointerButton::Secondary);
+    assert!(egui::Popup::is_any_open(ctx), "the menu is open");
+    test_frames(ctx, &[Key::Delete], |ui| draw(page, ui));
+    let with_menu = state(page);
+    test_frames(ctx, &[Key::Escape], |ui| draw(page, ui));
+    assert!(!egui::Popup::is_any_open(ctx), "Esc closes the menu");
+    test_frames(ctx, &[Key::Delete], |ui| draw(page, ui));
+    [with_menu, state(page)]
 }
 
 /// A context with the app's fonts and styles, which the pages need.

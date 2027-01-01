@@ -99,9 +99,9 @@ pub fn is_open(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<Keys>(keys_id())).is_some_and(|k| k.dialog_open)
 }
 
-/// Whether keys go to the page: not to a text box, and not past a dialog.
+/// Whether keys go to the page: not to a text box, and not past a dialog or an open menu.
 pub fn page_has_keys(ctx: &Context) -> bool {
-    !is_open(ctx) && ctx.memory(|m| m.focused().is_none())
+    !is_open(ctx) && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.focused().is_none())
 }
 
 /// One Esc closes one dialog.

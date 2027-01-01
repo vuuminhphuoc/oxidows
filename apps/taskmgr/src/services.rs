@@ -183,7 +183,7 @@ impl State {
                         ui.label(&s.group);
                     });
                     let resp = row.response();
-                    if resp.clicked() {
+                    if table::picked(&resp) {
                         self.selected = Some(s.name.clone());
                     }
                     table::row_menu(&resp, s.name.clone(), |ui, name| {

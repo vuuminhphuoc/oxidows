@@ -242,6 +242,12 @@ fn is_zero(text: &str) -> bool {
     digits.peek().is_some() && digits.all(|c| c == '0')
 }
 
+/// Whether this row is the one to select now. A right-click selects too, as in Windows: what the
+/// menu names is then also what the commands and Delete act on.
+pub fn picked(row: &Response) -> bool {
+    row.clicked() || row.secondary_clicked()
+}
+
 /// The right-click menu of a row, for what the row held when the menu opened. The menu stays at the
 /// row's place while the list is sorted again behind it, so "End task" would otherwise act on
 /// whichever process moved there. `add` gets that `key` back and closes the menu if it is gone.
