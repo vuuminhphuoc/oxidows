@@ -86,6 +86,12 @@ impl Line<'_> {
     }
 }
 
+/// The selection, unless the search or "Show" has taken its line away: End task must not reach a
+/// program that isn't in view.
+fn still_shown(selected: Option<Connection>, view: &[Line<'_>]) -> Option<Connection> {
+    selected.filter(|s| view.iter().any(|l| l.c.same(s)))
+}
+
 /// What the page shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -177,10 +183,6 @@ impl State {
             ui.label("Reading connections...");
             return;
         };
-        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
-        {
-            self.end_selected(snap);
-        }
         let by_pid: HashMap<u32, &ProcessRow> = snap.processes.iter().map(|p| (p.pid, p)).collect();
         let search = Search::parse(&self.filter);
         let mut view: Vec<Line<'_>> = all
@@ -198,6 +200,12 @@ impl State {
                 .then(a.c.state.cmp(&b.c.state))
                 .then(a.c.local.port().cmp(&b.c.local.port()))
         });
+
+        self.selected = still_shown(self.selected, &view);
+        if self.selected.is_some() && ui.input(|i| i.key_pressed(egui::Key::Delete)) && dialogs::page_has_keys(ui.ctx())
+        {
+            self.end_selected(snap);
+        }
 
         let open = view.iter().filter(|l| l.c.is_open_port()).count();
         let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
@@ -328,5 +336,41 @@ impl State {
                 None => ui.close(),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use taskmgr_core::connections::{Protocol, TcpState};
+
+    use super::*;
+
+    fn listening(pid: u32, port: u16) -> Connection {
+        let local = ([127, 0, 0, 1], port).into();
+        Connection { pid, protocol: Protocol::Tcp, local, remote: None, state: Some(TcpState::Listen) }
+    }
+
+    /// Selecting one program and then searching for the port of another.
+    #[test]
+    fn a_line_out_of_view_is_not_selected() {
+        let all = [listening(10, 8080), listening(20, 3000)];
+        let view = |search: &str, kind: Kind| -> Vec<Line<'_>> {
+            let search = Search::parse(search);
+            let lines = all.iter().filter(|c| kind.shows(c)).map(|c| Line { c, p: None });
+            lines.filter(|l| search.finds(l.c, l.name())).collect()
+        };
+        let selected = Some(all[0]);
+        assert_eq!(still_shown(selected, &view("", Kind::All)), selected);
+        assert_eq!(still_shown(selected, &view("8080", Kind::Open)), selected);
+        assert_eq!(still_shown(selected, &view(":3000", Kind::All)), None);
+        assert_eq!(still_shown(selected, &view("", Kind::Connected)), None);
+        assert_eq!(still_shown(None, &view("", Kind::All)), None);
+    }
+
+    #[test]
+    fn columns_keep_their_keys() {
+        for c in Col::ALL {
+            assert_eq!(Col::from_key(c.key()), Some(c));
+        }
     }
 }
