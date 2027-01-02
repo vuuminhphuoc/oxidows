@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use explorer_sys::{CopyMark, FileOp, nothing_only_in, written_since};
+use explorer_sys::{CopyMark, FileOp, nothing_only_in, shell_still_has, written_since};
 
 use crate::{App, Msg};
 
@@ -51,12 +51,12 @@ pub struct Copied {
 impl Copied {
     /// Call as soon as the copying, which began at `since`, is over, off the UI thread.
     pub fn new((from, to): (PathBuf, PathBuf), since: SystemTime) -> Self {
-        let mark = CopyMark::of(&to, on_disk(&from).then_some(&from)).ok();
-        // What is in an archive can't be compared, but what was written since then did not come out of it.
-        let untouched = || written_since(&to, since).is_ok_and(|w| !w);
-        let archive = explorer_core::archive_of(&from)
-            .filter(|_| untouched())
-            .and_then(|a| CopyMark::of(&a, None).ok().map(|m| (a, m)));
+        // What is in an archive or on a phone can't be compared, but what was written since then did not
+        // come from there.
+        let source = on_disk(&from).then_some(&*from);
+        let untouched = source.is_some() || written_since(&to, since).is_ok_and(|w| !w);
+        let mark = untouched.then(|| CopyMark::of(&to, source).ok()).flatten();
+        let archive = explorer_core::archive_of(&from).and_then(|a| CopyMark::of(&a, None).ok().map(|m| (a, m)));
         Self { from, to, mark, archive }
     }
 
@@ -71,8 +71,9 @@ impl Copied {
         }
         match &self.archive {
             Some((a, m)) => m.still_fits(a),
+            None if explorer_core::archive_of(&self.from).is_some() => false,
             // On a phone.
-            None => explorer_core::archive_of(&self.from).is_none(),
+            None => shell_still_has(&self.to, &self.from),
         }
     }
 }
@@ -87,6 +88,8 @@ fn on_disk(p: &Path) -> bool {
 pub enum After {
     /// Nothing changed: the steps recorded so far stay.
     Keep,
+    /// These are gone for good, and with them the steps that made or moved them.
+    Deleted(Vec<PathBuf>),
     Undo(Undoable),
     /// Ctrl+Y did it again: this can be taken back, and the steps after it can still be redone.
     Redone(Undoable),
@@ -173,12 +176,72 @@ pub fn snapshot_targets(sources: &[PathBuf], dest: Option<&Path>) -> Vec<bool> {
     sources.iter().map(|s| dest.zip(s.file_name()).is_some_and(|(d, n)| d.join(n).exists())).collect()
 }
 
+/// Windows doesn't tell "A.HTM" from "a.htm".
+fn lower(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+/// Takes out of `steps` what became of `gone`, deleted for good: another item may get the same path,
+/// and is nothing those steps could take back.
+fn forget(steps: &mut Vec<Undoable>, gone: &[PathBuf]) {
+    let mut gone: Vec<PathBuf> = gone.iter().map(|p| lower(p).into()).collect();
+    // From the last step back, `gone` is where those items were at that time.
+    for step in steps.iter_mut().rev() {
+        // Whether `to` is one of them or in one. `from` is where it was before; `None`: it was nowhere.
+        let mut went = |from: Option<&Path>, to: &Path| {
+            let (from, to) = (from.map(|p| PathBuf::from(lower(p))), PathBuf::from(lower(to)));
+            let lost = gone.iter().any(|g| to.starts_with(g));
+            let Some(from) = from else {
+                gone.retain(|g| !g.starts_with(&to));
+                return lost;
+            };
+            // What is at `from` now came there later.
+            gone.retain(|g| g.starts_with(&to) || !g.starts_with(&from));
+            for g in &mut gone {
+                if let Ok(rest) = g.strip_prefix(&to) {
+                    *g = if rest.as_os_str().is_empty() { from.clone() } else { from.join(rest) };
+                }
+            }
+            if lost && !gone.contains(&from) {
+                gone.push(from);
+            }
+            lost
+        };
+        match step {
+            Undoable::Rename { from, to } => {
+                if went(Some(from), to) {
+                    *step = Undoable::Renames(Vec::new());
+                }
+            }
+            Undoable::Renames(v) => {
+                let keep: Vec<bool> = v.iter().rev().map(|(f, t)| !went(Some(f), t)).collect();
+                let mut keep = keep.into_iter().rev();
+                v.retain(|_| keep.next().unwrap_or(true));
+            }
+            Undoable::Moved(v) => v.retain(|(f, t)| !went(Some(f), t)),
+            Undoable::NewFolder(p) => {
+                if went(None, p) {
+                    *step = Undoable::Renames(Vec::new());
+                }
+            }
+            Undoable::Copied(v) => v.retain(|c| !went(None, &c.to)),
+            // That was an item before this one.
+            Undoable::Recycled(v) => gone.retain(|g| !v.iter().any(|r| *g == Path::new(&lower(&r.from)))),
+        }
+    }
+    steps.retain(|s| match s {
+        Undoable::Renames(v) | Undoable::Moved(v) => !v.is_empty(),
+        Undoable::Copied(v) => !v.is_empty(),
+        _ => true,
+    });
+}
+
 /// What Windows takes along unasked: a saved web page "page.htm" and its folder "page_files" belong
 /// together ("-Dateien", "_fichiers" and so on in other languages). Not what is in `dest` already.
 fn companions(sources: &[PathBuf], dest: Option<&Path>) -> Vec<PathBuf> {
     const PAGES: [&str; 2] = ["htm", "html"];
     let ends = |c: char| matches!(c, '_' | '-' | '.');
-    let chosen: HashSet<&PathBuf> = sources.iter().collect();
+    let chosen: HashSet<String> = sources.iter().map(|p| lower(p)).collect();
     // Each folder is read once, however many pages of it are taken.
     let mut pages: HashMap<&Path, HashSet<&str>> = HashMap::new();
     let mut found: Vec<PathBuf> = Vec::new();
@@ -205,9 +268,9 @@ fn companions(sources: &[PathBuf], dest: Option<&Path>) -> Vec<PathBuf> {
         }
     }
     let there = |p: &PathBuf| dest.zip(p.file_name()).is_some_and(|(d, n)| d.join(n).exists());
-    found.retain(|p| !chosen.contains(p) && !there(p));
+    found.retain(|p| !chosen.contains(&lower(p)) && !there(p));
     found.sort();
-    found.dedup();
+    found.dedup_by_key(|p| lower(p));
     found
 }
 
@@ -228,8 +291,15 @@ impl App {
     pub fn after_op(&mut self, a: After) {
         match a {
             After::Keep => {}
+            After::Deleted(gone) => {
+                forget(&mut self.undo_stack, &gone);
+                self.redo_stack.clear();
+            }
             After::Undo(u) => self.push_undo(u),
-            After::Redone(u) => self.undo_stack.push(u),
+            After::Redone(u) => {
+                self.forget_unbinned(&u);
+                self.undo_stack.push(u);
+            }
             // Not if something newer was done meanwhile: that emptied the steps to do again.
             After::Undone(asked, done) => {
                 if self.redo_stack.last() == Some(&asked) {
@@ -245,11 +315,20 @@ impl App {
     }
 
     pub fn push_undo(&mut self, u: Undoable) {
+        self.forget_unbinned(&u);
         self.undo_stack.push(u);
         if self.undo_stack.len() > DEPTH {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
+    }
+
+    /// "Delete" where there is no bin is for good.
+    fn forget_unbinned(&mut self, u: &Undoable) {
+        if let Undoable::Recycled(v) = u {
+            let gone: Vec<PathBuf> = v.iter().filter(|r| r.bin.is_none()).map(|r| r.from.clone()).collect();
+            forget(&mut self.undo_stack, &gone);
+        }
     }
 
     /// After a command of Windows' own menu: most change files in ways this window can't take back.
@@ -343,7 +422,9 @@ impl App {
             (Undoable::Moved(pairs), true) => {
                 for (dir, srcs) in by_parent(pairs.iter().map(|(s, t)| (t.clone(), s.clone()))) {
                     self.in_background(move || {
-                        let r = explorer_sys::file_op_only(FileOp::Move, &srcs, Some(&dir), &mut Vec::new());
+                        let r = made_again(&dir).and_then(|()| {
+                            explorer_sys::file_op_only(FileOp::Move, &srcs, Some(&dir), &mut Vec::new())
+                        });
                         (String::new(), r, After::Keep)
                     });
                 }
@@ -377,14 +458,16 @@ impl App {
             }
             (Undoable::Recycled(gone), true) => {
                 let items = explorer_sys::recycle_bin_items();
-                let mut missing = 0;
+                let mut missing = Vec::new();
                 for r in gone {
                     match items.iter().find(|i| r.bin.as_ref() == Some(&i.data)) {
                         Some(it) => explorer_sys::restore(it)?,
-                        None => missing += 1,
+                        None => missing.push(r.from.clone()),
                     }
                 }
-                if missing > 0 {
+                if !missing.is_empty() {
+                    forget(&mut self.undo_stack, &missing);
+                    let missing = missing.len();
                     return Err(std::io::Error::other(format!("{missing} item(s) are no longer in the Recycle Bin")));
                 }
                 Ok(())
@@ -412,15 +495,12 @@ impl App {
             let left = |p: &&PathBuf| std::fs::symlink_metadata(p).is_err();
             let since = SystemTime::now();
             let pre = snapshot_targets(&sources, dest.as_deref());
-            let along = match op {
-                FileOp::Delete => Vec::new(),
-                _ if redo => Vec::new(),
-                _ => companions(&sources, dest.as_deref()),
-            };
+            let along = if redo { Vec::new() } else { companions(&sources, dest.as_deref()) };
             let missing = sources.iter().filter(left).count();
             let mut renamed = Vec::new();
             let run = if redo { explorer_sys::file_op_only } else { explorer_sys::file_op };
-            let r = run(op, &sources, dest.as_deref(), &mut renamed);
+            let ready = if redo { dest.as_deref().map_or(Ok(()), made_again) } else { Ok(()) };
+            let r = ready.and_then(|()| run(op, &sources, dest.as_deref(), &mut renamed));
             let gone = sources.iter().filter(left).count();
             // Skip in the Replace dialog still reports success: say what actually happened.
             let desc = if op == FileOp::Move && matches!(r, Ok(true)) && gone < sources.len() && !desc.is_empty() {
@@ -433,7 +513,7 @@ impl App {
             let all = [&sources[..], &along].concat();
             let rec = if r.is_ok() { record(op, &all, dest.as_deref(), &pre, renamed, since) } else { None };
             let after = match op {
-                FileOp::Delete => After::Keep,
+                FileOp::Delete => After::Deleted(all.into_iter().filter(|p| left(&p)).collect()),
                 // Moved to where it is.
                 FileOp::Move if sources.iter().all(|p| p.parent() == dest.as_deref()) => After::Keep,
                 // Nothing left its place: nothing to take back. A folder may have been moved in part.
@@ -479,6 +559,11 @@ fn take_back(
         _ => format!("Undo Copy: kept {} items, they or their originals were changed or deleted since", kept.len()),
     };
     (desc, r, After::Undone(asked, (!gone.is_empty()).then_some(Undoable::Copied(gone))))
+}
+
+/// The folder things go back to may be gone by now, and Windows would give a single item its name.
+fn made_again(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -646,10 +731,53 @@ mod tests {
         assert_eq!(of(&["page.htm"]), [src.join("page_files")]);
         assert_eq!(of(&["page_files"]), [src.join("page.htm")]);
         assert!(of(&["page.htm", "page_files"]).is_empty() && of(&["page.txt", "page", "pager_files"]).is_empty());
+        // Windows doesn't tell one from the other.
+        std::fs::write(src.join("Index.HTM"), "").unwrap();
+        std::fs::create_dir(src.join("Index_files")).unwrap();
+        assert!(of(&["Index.HTM", "Index_files"]).is_empty());
         // To the bin goes all of it.
         let of = companions(&[src.join("page.htm")], None);
         assert_eq!(of, [src.join("page_files"), src.join("page_taken")]);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Deleted for good, then another item gets the same path: the older steps are not about that one.
+    #[test]
+    fn steps_of_a_deleted_item_are_forgotten() {
+        let p = |s: &str| PathBuf::from(s);
+        let pair = |f: &str, t: &str| (p(f), p(t));
+        let rename = |f: &str, t: &str| Undoable::Rename { from: p(f), to: p(t) };
+        let binned = |f: &str| Undoable::Recycled(vec![Recycled { from: p(f), bin: Some(p("/bin/1")) }]);
+        let after = |steps: &[Undoable], gone: &str| {
+            let mut left = steps.to_vec();
+            forget(&mut left, &[p(gone)]);
+            left
+        };
+        // All it went through, and nothing of the others.
+        let steps = [
+            rename("/in/a", "/in/b"),
+            rename("/in/x", "/in/y"),
+            Undoable::Moved(vec![pair("/in/b", "/out/b"), pair("/in/c", "/out/c")]),
+            rename("/out/b", "/out/B2"),
+        ];
+        assert_eq!(after(&steps, "/out/b2"), [steps[1].clone(), Undoable::Moved(vec![pair("/in/c", "/out/c")])]);
+        // Another item, at a place that one has left.
+        assert_eq!(after(&steps, "/in/b"), steps);
+        assert_eq!(after(&steps, "/out/bb"), steps);
+        // With the folder goes what was put in it, also under the folder's older name.
+        let steps = [
+            Undoable::NewFolder(p("/new")),
+            Undoable::Moved(vec![pair("/a", "/new/a"), pair("/b", "/else/b")]),
+            rename("/new", "/album"),
+        ];
+        assert_eq!(after(&steps, "/album"), [Undoable::Moved(vec![pair("/b", "/else/b")])]);
+        assert_eq!(
+            after(&steps, "/album/a"),
+            [steps[0].clone(), Undoable::Moved(vec![pair("/b", "/else/b")]), steps[2].clone()]
+        );
+        // The item in the bin is another one than the one deleted later.
+        let steps = [rename("/a", "/b"), binned("/b"), Undoable::NewFolder(p("/b"))];
+        assert_eq!(after(&steps, "/b"), steps[..2]);
     }
 
     #[test]

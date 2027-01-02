@@ -833,7 +833,17 @@ fn a_zip_file_is_browsed_and_copied_out_of() {
     assert_eq!(fs::read(out.join("Ảnh cưới").join("deep").join("x.bin")).unwrap(), [7u8; 5000]);
     // For Ctrl+Z: each item with its copy. A second time nothing is new, so nothing is listed.
     let copies = [out.join("read me.txt"), out.join("Ảnh cưới")];
-    assert_eq!(made, items.iter().cloned().zip(copies).collect::<Vec<_>>());
+    assert_eq!(made, items.iter().cloned().zip(copies.clone()).collect::<Vec<_>>());
+    // Asked of a phone; a zip file answers the same way.
+    let has = |i: usize, from: &Path| explorer_sys::shell_still_has(&copies[i], from);
+    assert!(has(0, &items[0]) && has(1, &items[1]));
+    assert!(!has(0, &items[1]) && !has(0, &items[0].with_file_name("gone.txt")));
+    fs::write(copies[1].join("deep").join("mine.txt"), "my own work").unwrap();
+    assert!(!has(1, &items[1]));
+    fs::remove_file(copies[1].join("deep").join("mine.txt")).unwrap();
+    assert!(has(1, &items[1]));
+    fs::write(copies[1].join("deep").join("x.bin"), [7u8; 5001]).unwrap();
+    assert!(!has(1, &items[1]));
 
     // Items of different folders at once, as in search results: the right ones arrive.
     let two = d.join("two");

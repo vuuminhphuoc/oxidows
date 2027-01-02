@@ -417,7 +417,7 @@ pub fn file_op(
     renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
     if run.interactive
-        && let Some(done) = crate::fast_windows::try_fast(op, sources, dest)
+        && let Some(done) = crate::fast_windows::try_fast(op, sources, dest, run.only)
     {
         return done;
     }
@@ -425,13 +425,8 @@ pub fn file_op(
 }
 
 /// Windows' own engine.
-pub(crate) fn shell_file_op(
-    op: FileOp,
-    sources: &[PathBuf],
-    dest: Option<&Path>,
-    interactive: bool,
-) -> io::Result<bool> {
-    shell_file_op_named(op, sources, dest, crate::Run { interactive, only: false }, &mut Vec::new())
+pub(crate) fn shell_file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, run: crate::Run) -> io::Result<bool> {
+    shell_file_op_named(op, sources, dest, run, &mut Vec::new())
 }
 
 fn shell_file_op_named(

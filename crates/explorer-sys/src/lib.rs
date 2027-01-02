@@ -394,6 +394,34 @@ pub fn shell_list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Ent
     }
 }
 
+/// Whether all that is in `copy` is still in the shell item `source` (on a phone) too, by name and size.
+/// `false` whenever that is not certain.
+pub fn shell_still_has(copy: &Path, source: &Path) -> bool {
+    let list = |p: &Path| {
+        let mut all = Vec::new();
+        shell_list(p, &AtomicBool::new(false), &mut |some| all.extend(some)).map(|()| all)
+    };
+    let Some(Ok(around)) = explorer_core::parent_path(source).map(|p| list(&p)) else { return false };
+    let mut to_see: Vec<(PathBuf, PathBuf, Vec<Entry>)> = vec![(copy.to_path_buf(), source.to_path_buf(), around)];
+    while let Some((copy, source, around)) = to_see.pop() {
+        let Ok(c) = std::fs::symlink_metadata(imp::literal(&copy)) else { return false };
+        let Some(s) = around.iter().find(|e| Path::new(&e.name) == source) else { return false };
+        if c.is_dir() != s.is_dir || !c.is_dir() && c.len() != s.size {
+            return false;
+        }
+        if c.is_dir() {
+            let (Ok(children), Ok(theirs)) = (std::fs::read_dir(imp::literal(&copy)), list(&source)) else {
+                return false;
+            };
+            for e in children {
+                let Ok(e) = e else { return false };
+                to_see.push((copy.join(e.file_name()), source.join(e.file_name()), theirs.clone()));
+            }
+        }
+    }
+    true
+}
+
 /// Runs a shell item's default verb (opens an applet, a file on a phone…).
 pub fn shell_open(hwnd: isize, path: &Path) -> io::Result<()> {
     #[cfg(windows)]

@@ -35,9 +35,9 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use windows_sys::Win32::UI::Shell::{SHCNE_UPDATEDIR, SHCNF_PATHW, SHChangeNotify};
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
 
-use crate::FileOp;
 use crate::fastops::{self, Flow, LOOSE, Outcome, Plan, Recycled, Refused, Status};
 use crate::windows::{com_init, wide};
+use crate::{FileOp, Run};
 
 const DRIVE_FIXED: u32 = 3;
 
@@ -591,8 +591,10 @@ fn notify_bin() {
 }
 
 /// Runs a copy, recycle or delete the quick way when that is certain to give what Windows would.
-/// `None`: it isn't, and nothing was touched; use Windows' engine.
-pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> Option<io::Result<bool>> {
+/// `None`: it isn't, and nothing was touched; use Windows' engine. `only`: see `Run`, for what is left
+/// to Windows.
+pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, only: bool) -> Option<io::Result<bool>> {
+    let run = Run { interactive: true, only };
     if !ENABLED.load(Ordering::Relaxed) {
         return None;
     }
@@ -613,7 +615,7 @@ pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> Option<
         match read(&job, &rules) {
             Ok(p) => p,
             // Windows gets the folders whole, so it asks for itself: a lot may have changed.
-            Err(_) => return Some(crate::windows::shell_file_op(op, sources, None, true)),
+            Err(_) => return Some(crate::windows::shell_file_op(op, sources, None, run)),
         }
     } else {
         read(&job, &rules).ok()?
@@ -624,19 +626,19 @@ pub fn try_fast(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> Option<
     if cancelled {
         return Some(Ok(false));
     }
-    Some(finish(op, sources, &plan, left, true))
+    Some(finish(op, sources, &plan, left, run))
 }
 
 /// Hands what is left to Windows, which says what is wrong and offers to retry or skip.
-fn finish(op: FileOp, sources: &[PathBuf], plan: &Plan, left: Outcome, interactive: bool) -> io::Result<bool> {
+fn finish(op: FileOp, sources: &[PathBuf], plan: &Plan, left: Outcome, run: Run) -> io::Result<bool> {
     match op {
-        FileOp::Delete => finish_delete(plan, &left.undeleted, interactive),
-        FileOp::Copy => finish_copy(left, interactive),
+        FileOp::Delete => finish_delete(plan, &left.undeleted, run.interactive),
+        FileOp::Copy => finish_copy(left, run),
         // Whatever is in these by now goes to the bin with them, and can be put back.
         FileOp::Recycle | FileOp::Move => {
             let still = sources.iter().filter(|s| crate::stat(&exact(s)).is_some()).cloned().collect();
             let (still, odd) = for_shell(still);
-            Ok(crate::windows::shell_file_op(op, &still, None, interactive)? && none_left(&odd)?)
+            Ok(crate::windows::shell_file_op(op, &still, None, run)? && none_left(&odd)?)
         }
     }
 }
@@ -672,7 +674,7 @@ fn finish_delete(plan: &Plan, undeleted: &[PathBuf], interactive: bool) -> io::R
 }
 
 /// One item that fails does not keep the others from being offered; a cancel does.
-fn finish_copy(left: Outcome, interactive: bool) -> io::Result<bool> {
+fn finish_copy(left: Outcome, run: Run) -> io::Result<bool> {
     let takes = |(f, t): &(PathBuf, PathBuf)| shell_takes(f) && shell_takes(t);
     let pairs = |of: &[(PathBuf, PathBuf)]| of.iter().map(|(f, t)| (plain(f), plain(t))).collect::<Vec<_>>();
     let (dirs, mut odd): (Vec<_>, Vec<_>) = pairs(&left.dirs_left).into_iter().partition(takes);
@@ -692,13 +694,13 @@ fn finish_copy(left: Outcome, interactive: bool) -> io::Result<bool> {
     }
     let mut failed = None;
     for (into, from) in groups {
-        match crate::windows::shell_file_op(FileOp::Copy, &from, Some(&into), interactive) {
+        match crate::windows::shell_file_op(FileOp::Copy, &from, Some(&into), run) {
             Ok(false) => return Ok(false),
             r => failed = failed.or(r.err()),
         }
     }
     let (from, to): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().unzip();
-    match crate::windows::shell_copy_each(&from, &to, interactive) {
+    match crate::windows::shell_copy_each(&from, &to, run.interactive) {
         Ok(false) => return Ok(false),
         r => failed = failed.or(r.err()),
     }
@@ -856,7 +858,7 @@ pub fn run_quietly(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, rules: 
     Ok(perform(&job, &plan, &mut |_| Flow::Go).1)
 }
 
-/// The whole quick way without any window, for tests: `meanwhile` runs after the work and before
+/// The whole quick way without any window and with only these items, for tests: `meanwhile` runs after the work and before
 /// what is left goes to Windows.
 pub fn run_to_the_end(
     op: FileOp,
@@ -869,7 +871,7 @@ pub fn run_to_the_end(
     let plan = read(&job, rules)?;
     let (_, left) = perform(&job, &plan, &mut |_| Flow::Go);
     meanwhile();
-    Ok(finish(op, sources, &plan, left, false))
+    Ok(finish(op, sources, &plan, left, Run { interactive: false, only: true }))
 }
 
 /// What stands in the way of the quick way on this PC, for the test log.
