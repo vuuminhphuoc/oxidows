@@ -1132,7 +1132,7 @@ impl App {
         } else {
             format!("{what} {} items", sources.len())
         };
-        self.run_op_as(op, sources, dest, desc, |after| after);
+        self.run_recorded_op(op, sources, dest, desc);
     }
 
     fn drain(&mut self) {
@@ -2227,7 +2227,8 @@ impl App {
             .expect("spawn shell-op thread");
     }
 
-    /// A shell copy that fills in (item, the copy made), for Ctrl+Z; `with` as in `run_op_as`.
+    /// A shell copy that fills in (item, the copy made), for Ctrl+Z; `with` turns what it means
+    /// for Ctrl+Z into what it means here.
     fn run_shell_copy(
         &mut self,
         desc: String,
@@ -2236,9 +2237,11 @@ impl App {
     ) {
         self.run_shell_op(desc, move |hwnd| {
             let mut made = Vec::new();
+            let since = std::time::SystemTime::now();
             let r = f(hwnd, &mut made);
+            let copied = |c| undo::Copied::new(c, since);
             let after = undo::After::of(
-                (!made.is_empty()).then(|| undo::Undoable::Copied(made.into_iter().map(undo::Copied::new).collect())),
+                (!made.is_empty()).then(|| undo::Undoable::Copied(made.into_iter().map(copied).collect())),
             );
             (r, with(after))
         });
@@ -2309,7 +2312,10 @@ impl App {
                 return;
             }
             let desc = format!("Deleted {} item(s)", paths.len());
-            return self.run_shell_op(desc, move |hwnd| (explorer_sys::shell_delete(hwnd, &paths), undo::After::Keep));
+            return self.run_shell_op(desc, move |hwnd| {
+                // Gone for good from there: a copy of it made before may be the last one now.
+                (explorer_sys::shell_delete(hwnd, &paths), undo::After::Lost)
+            });
         }
         self.run_op(if permanently { FileOp::Delete } else { FileOp::Recycle }, paths, None);
     }

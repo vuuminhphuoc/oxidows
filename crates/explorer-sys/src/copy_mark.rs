@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fs::Metadata;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -19,17 +20,18 @@ impl CopyMark {
     /// can't be read, or already holds something else than `source` does: someone worked on it while
     /// the rest was being copied.
     pub fn of(copy: &Path, source: Option<&Path>) -> io::Result<Self> {
+        let copy = crate::imp::literal(copy);
         if let Some(s) = source
-            && !is_copy_of(copy, &std::fs::symlink_metadata(copy)?, s, &std::fs::symlink_metadata(s)?)?
+            && !(Check { copy: &copy, exact: false }).is_copy(&copy, &crate::imp::literal(s))?
         {
             return Err(io::Error::other("not what was copied"));
         }
-        Self::read(copy, false)
+        Self::read(&copy, false)
     }
 
     /// `p` is that copy, unchanged. `false` whenever that is not certain.
     pub fn still_fits(self, p: &Path) -> bool {
-        Self::read(p, true).is_ok_and(|now| now == self)
+        Self::read(&crate::imp::literal(p), true).is_ok_and(|now| now == self)
     }
 
     /// `exact`: ask each file, not its folder, which may show an old size while the file is open.
@@ -39,6 +41,39 @@ impl CopyMark {
         add(p, &std::fs::symlink_metadata(p)?, exact, &mut h)?;
         Ok(Self(h.finish()))
     }
+}
+
+/// Whether all that is in `copy` is in `source` too, so nothing is lost without `copy`. `false`
+/// whenever that is not certain: a file that is gone from `source`, was written since, or leads to the
+/// copy itself.
+pub fn nothing_only_in(copy: &Path, source: &Path) -> bool {
+    let (copy, source) = (crate::imp::literal(copy), crate::imp::literal(source));
+    let check = Check { copy: &copy, exact: true };
+    check.leads_elsewhere(&source) && check.is_copy(&copy, &source).unwrap_or(false)
+}
+
+/// Whether a file in `p` was written between `since` and now: someone works on it. What comes out of an
+/// archive has the time it has there.
+pub fn written_since(p: &Path, since: SystemTime) -> io::Result<bool> {
+    // Some drives keep times to two seconds only.
+    let times = (since - Duration::from_secs(2))..=SystemTime::now();
+    let p = crate::imp::literal(p);
+    any_written(&p, &std::fs::symlink_metadata(&p)?, &times)
+}
+
+fn any_written(p: &Path, m: &Metadata, times: &RangeInclusive<SystemTime>) -> io::Result<bool> {
+    if m.is_symlink() {
+        return Ok(false);
+    }
+    if !m.is_dir() {
+        return Ok(times.contains(&std::fs::symlink_metadata(p)?.modified()?));
+    }
+    for (name, m) in entries(p)? {
+        if any_written(&p.join(name), &m, times)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What a folder holds, in a fixed order.
@@ -68,28 +103,60 @@ fn add(p: &Path, m: &Metadata, exact: bool, h: &mut DefaultHasher) -> io::Result
     Ok(())
 }
 
-/// Nothing is in `copy` that isn't in `source`. Less may be: the copying was cancelled, a file skipped.
-fn is_copy_of(copy: &Path, c: &Metadata, source: &Path, s: &Metadata) -> io::Result<bool> {
-    if s.is_symlink() {
-        // Windows copies what the link leads to.
-        return Ok(true);
-    }
-    if c.is_dir() != s.is_dir() {
-        return Ok(false);
-    }
-    if !c.is_dir() {
-        return Ok(
-            same_file(c, s)? || same_file(&std::fs::symlink_metadata(copy)?, &std::fs::symlink_metadata(source)?)?
-        );
-    }
-    let in_source: HashMap<OsString, Metadata> = entries(source)?.into_iter().collect();
-    for (name, c) in entries(copy)? {
-        let Some(s) = in_source.get(&name) else { return Ok(false) };
-        if !is_copy_of(&copy.join(&name), &c, &source.join(&name), s)? {
-            return Ok(false);
+struct Check<'a> {
+    /// The whole copy.
+    copy: &'a Path,
+    /// Ask each file, not only its folder, as in `CopyMark::read`.
+    exact: bool,
+}
+
+impl Check<'_> {
+    /// `source` is not the copy, nor in it: a link may have been put there since. Told by which item it
+    /// is, as one folder on the network has many names.
+    fn leads_elsewhere(&self, source: &Path) -> bool {
+        let Ok(copy) = crate::imp::file_id(self.copy) else { return false };
+        let is_copy = |p: &Path| crate::imp::file_id(p).is_ok_and(|id| id == copy);
+        match std::fs::canonicalize(source) {
+            Ok(real) => crate::imp::file_id(&real).is_ok() && !real.ancestors().any(is_copy),
+            // Some drives can't say. Without a link on the way the path itself is where it leads.
+            Err(_) => {
+                let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+                crate::imp::file_id(source).is_ok() && !source.ancestors().any(|p| link(p) || is_copy(p))
+            }
         }
     }
-    Ok(true)
+
+    /// Nothing is in `copy` that isn't in `source`. Less may be: the copying was cancelled, a file
+    /// skipped.
+    fn is_copy(&self, copy: &Path, source: &Path) -> io::Result<bool> {
+        self.same(copy, &std::fs::symlink_metadata(copy)?, source, &std::fs::symlink_metadata(source)?)
+    }
+
+    fn same(&self, copy: &Path, c: &Metadata, source: &Path, s: &Metadata) -> io::Result<bool> {
+        if c.is_symlink() {
+            // It holds nothing itself.
+            return Ok(true);
+        }
+        if s.is_symlink() {
+            // Windows copies what the link leads to.
+            return Ok(self.leads_elsewhere(source) && self.same(copy, c, source, &std::fs::metadata(source)?)?);
+        }
+        if c.is_dir() != s.is_dir() {
+            return Ok(false);
+        }
+        if !c.is_dir() {
+            return Ok((!self.exact && same_file(c, s)?)
+                || same_file(&std::fs::symlink_metadata(copy)?, &std::fs::metadata(source)?)?);
+        }
+        let in_source: HashMap<OsString, Metadata> = entries(source)?.into_iter().collect();
+        for (name, c) in entries(copy)? {
+            let Some(s) = in_source.get(&name) else { return Ok(false) };
+            if !self.same(&copy.join(&name), &c, &source.join(&name), s)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// A copy keeps the time of its source, rounded to two seconds on some drives.
@@ -179,5 +246,86 @@ mod tests {
         fs::write(b.join("in").join("2.txt"), "22222").unwrap();
         assert!(!mark.still_fits(&b) && CopyMark::of(&b, Some(&a)).is_err());
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_spare_only_while_the_original_has_all_of_it() {
+        let d = scratch("spare");
+        let (a, b) = (d.join("a"), d.join("a - Copy"));
+        let (one, two) = (Path::new("in").join("1.txt"), Path::new("in").join("2.txt"));
+        for dir in [&a, &b] {
+            fs::create_dir_all(dir.join("in")).unwrap();
+        }
+        for f in [&one, &two] {
+            fs::write(a.join(f), "text").unwrap();
+            set_time(&a.join(f), 1_700_000_000);
+            copy(&a.join(f), &b.join(f));
+        }
+        assert!(nothing_only_in(&b, &a));
+        // More in the original is no loss.
+        fs::write(a.join("more.txt"), "more").unwrap();
+        assert!(nothing_only_in(&b, &a));
+        // Written since: what was copied is only in the copy now.
+        fs::write(a.join(&one), "TEXT").unwrap();
+        assert!(!nothing_only_in(&b, &a));
+        copy(&b.join(&one), &a.join(&one));
+        assert!(nothing_only_in(&b, &a));
+        // The folder is still there, a file in it is not.
+        fs::remove_file(a.join(&two)).unwrap();
+        assert!(!nothing_only_in(&b, &a));
+        fs::remove_dir_all(a.join("in")).unwrap();
+        assert!(!nothing_only_in(&b, &a));
+        fs::remove_dir_all(&a).unwrap();
+        assert!(!nothing_only_in(&b, &a));
+        // The copy can't vouch for itself.
+        assert!(!nothing_only_in(&b, &b) && !nothing_only_in(&b.join("in").join("1.txt"), &b.join("in").join("1.txt")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&b, &a).unwrap();
+            assert!(!nothing_only_in(&b, &a));
+            fs::remove_file(&a).unwrap();
+            fs::create_dir(&a).unwrap();
+            std::os::unix::fs::symlink(b.join("in"), a.join("in")).unwrap();
+            assert!(!nothing_only_in(&b, &a));
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_is_written_while_the_rest_comes_out_is_told_apart() {
+        let d = scratch("since");
+        let inner = d.join("in");
+        fs::create_dir_all(&inner).unwrap();
+        for (name, secs) in [("old.txt", 1_700_000_000), ("from a clock that is ahead.txt", 5_000_000_000)] {
+            fs::write(inner.join(name), "out of the archive").unwrap();
+            set_time(&inner.join(name), secs);
+        }
+        let since = SystemTime::now();
+        assert!(!written_since(&d, since).unwrap());
+        fs::write(inner.join("old.txt"), "my own work").unwrap();
+        assert!(written_since(&d, since).unwrap() && written_since(&inner.join("old.txt"), since).unwrap());
+        assert!(written_since(&d.join("gone"), since).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Windows' ordinary paths drop a dot at the end, and would look at the neighbour instead.
+    #[test]
+    fn names_are_taken_as_they_are() {
+        let d = scratch("dots");
+        let at = |p: PathBuf| crate::imp::literal(&p);
+        for dir in ["a", "b"] {
+            for inner in ["Studio Inc.", "Studio Inc"] {
+                let inner = at(d.join(dir)).join(inner);
+                fs::create_dir_all(&inner).unwrap();
+                fs::write(inner.join("note."), "text").unwrap();
+                set_time(&inner.join("note."), 1_700_000_000);
+            }
+        }
+        let (a, b) = (d.join("a"), d.join("b"));
+        let mark = CopyMark::of(&b, Some(&a)).unwrap();
+        assert!(mark.still_fits(&b) && nothing_only_in(&b, &a));
+        fs::write(at(b.clone()).join("Studio Inc.").join("note."), "my own work").unwrap();
+        assert!(!mark.still_fits(&b) && !nothing_only_in(&b, &a));
+        fs::remove_dir_all(at(d)).unwrap();
     }
 }

@@ -119,6 +119,15 @@ fn copy_rec(from: &Path, to: &Path) -> io::Result<()> {
 
 pub fn set_file_op_owner(_hwnd: isize) {}
 
+/// `p` as the system takes it, name by name.
+pub fn literal(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
+pub fn just_recycled(paths: &[PathBuf], _since: std::time::SystemTime) -> Vec<Option<PathBuf>> {
+    vec![None; paths.len()]
+}
+
 /// Which item on which drive `p` is (a link itself, not what it leads to).
 pub fn file_id(p: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -129,7 +138,7 @@ pub fn file_op(
     op: FileOp,
     sources: &[PathBuf],
     dest: Option<&Path>,
-    _interactive: bool,
+    _run: crate::Run,
     renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
     for s in sources {

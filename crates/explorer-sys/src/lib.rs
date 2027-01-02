@@ -45,7 +45,7 @@ mod copy_mark;
 #[doc(hidden)]
 pub mod fast_windows;
 pub mod fastops;
-pub use copy_mark::CopyMark;
+pub use copy_mark::{CopyMark, nothing_only_in, written_since};
 mod walk;
 pub use walk::walk_parallel;
 #[cfg(windows)]
@@ -761,7 +761,33 @@ pub fn file_op(
     dest: Option<&Path>,
     renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
-    imp::file_op(op, sources, dest, true, renamed)
+    imp::file_op(op, sources, dest, Run { interactive: true, only: false }, renamed)
+}
+
+/// [`file_op`] with exactly these items. That one also takes what Windows thinks belongs to them: the
+/// folder "page_files" goes along with "page.htm", and the other way round.
+pub fn file_op_only(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, Run { interactive: true, only: true }, renamed)
+}
+
+/// [`file_op_only`] without UI, for tests.
+#[doc(hidden)]
+pub fn file_op_only_silent(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, Run { interactive: false, only: true }, &mut Vec::new())
+}
+
+/// How a file operation is to run.
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    /// With Windows' progress and questions.
+    pub interactive: bool,
+    /// Nothing that Windows thinks belongs to the items.
+    pub only: bool,
 }
 
 /// Like [`file_op`] but never shows UI: no progress, no confirmation, existing targets are
@@ -777,7 +803,7 @@ pub fn file_op_silent_named(
     dest: Option<&Path>,
     renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
-    imp::file_op(op, sources, dest, false, renamed)
+    imp::file_op(op, sources, dest, Run { interactive: false, only: false }, renamed)
 }
 
 /// Blocks until `dir`'s contents change (a file or folder added, removed, renamed, resized or
@@ -1015,6 +1041,12 @@ pub struct BinItem {
 /// Everything in the current user's Recycle Bin on every fixed drive, newest first.
 pub fn recycle_bin_items() -> Vec<BinItem> {
     imp::recycle_bin_items()
+}
+
+/// The bin's own file (`BinItem::data`) of each of `paths`, just deleted in an operation that began at
+/// `since`. An older item that was deleted from the same place is another one.
+pub fn just_recycled(paths: &[PathBuf], since: std::time::SystemTime) -> Vec<Option<PathBuf>> {
+    imp::just_recycled(paths, since)
 }
 
 /// Puts an item back where it was deleted from (fails if something is there now).

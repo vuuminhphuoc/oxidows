@@ -494,6 +494,107 @@ Shot "same-folder"
 if (-not (Test-Path $orig) -or (Get-Content $orig) -ne "the original") { $failures += "same folder: the original was touched" }
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
+# --- Ctrl+Z never takes the last one of a file ----------------------------------------------
+function Open-Folder($dir) {
+    $p = Start-Process -FilePath $exePath -ArgumentList "`"$dir`"" -PassThru -RedirectStandardError $sameLog
+    $end = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $end -and $p.MainWindowHandle -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+    Start-Sleep -Seconds 3
+    $h = Oxi-Hwnd $p
+    [Dnd.Win]::ShowWindow($h, 9) | Out-Null
+    [Dnd.Win]::MoveWindow($h, 0, 0, $ow, $oh, $true) | Out-Null
+    [Dnd.Win]::SetWindowPos($h, [IntPtr]::new(-1), 0, 0, 0, 0, 0x0043) | Out-Null
+    [Dnd.Win]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Seconds 1
+    Click-At 330 450; Start-Sleep -Milliseconds 400
+    return $p
+}
+function Close-Folder($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+
+# The folder it was copied from is still there, the file in it is not.
+$last = Join-Path $root "last one"
+New-Item -ItemType Directory -Force -Path "$last\album" | Out-Null
+"the only photo" | Set-Content "$last\album\photo.txt"
+$p = Open-Folder $last
+Press-Key 0x24; Start-Sleep -Milliseconds 400
+Press-Ctrl 0x43; Start-Sleep -Milliseconds 600
+Press-Ctrl 0x56
+function Albums { @(Get-ChildItem $last -Directory | Where-Object { $_.Name -ne "album" }) }
+if (-not (Wait-Until { (Albums).Count -eq 1 -and (Test-Path "$((Albums)[0].FullName)\photo.txt") })) {
+    $failures += "last one: the folder was not pasted"
+} else {
+    Start-Sleep -Seconds 1
+    Remove-Item "$last\album\photo.txt"
+    Press-Ctrl 0x5A
+    Start-Sleep -Seconds 4
+    $left = @(Get-ChildItem $last -Recurse -File).Count
+    Write-Host "last one: after Ctrl+Z $left photo is left"
+    if ($left -ne 1) { $failures += "last one: Ctrl+Z took the last copy of a file" }
+}
+Shot "last-one"
+Close-Folder $p
+
+# A saved web page: Windows takes its folder along, also when that was worked on.
+$web = Join-Path $root "web"
+$webTo = Join-Path $root "web to"
+New-Item -ItemType Directory -Force -Path "$web\page_files", $webTo | Out-Null
+"<html></html>" | Set-Content "$web\page.htm"
+"as saved" | Set-Content "$web\page_files\note.txt"
+$p = Open-Folder $web
+# Folders come first, so the page is the last row.
+Press-Key 0x23; Start-Sleep -Milliseconds 400
+Press-Ctrl 0x43; Start-Sleep -Milliseconds 600
+Close-Folder $p
+$p = Open-Folder $webTo
+foreach ($edited in $false, $true) {
+    Press-Ctrl 0x56
+    if (-not (Wait-Until { (Test-Path "$webTo\page.htm") -and (Test-Path "$webTo\page_files\note.txt") })) {
+        $failures += "web page: not pasted with its folder"
+        break
+    }
+    Start-Sleep -Seconds 1
+    if ($edited) { "my own work" | Add-Content "$webTo\page_files\note.txt" }
+    Press-Ctrl 0x5A
+    $gone = Wait-Until { -not (Test-Path "$webTo\page.htm") }
+    Start-Sleep -Seconds 2
+    $folder = Test-Path "$webTo\page_files\note.txt"
+    Write-Host "web page: edited = $edited, Ctrl+Z took the page = $gone, its folder is there = $folder"
+    if (-not $gone) { $failures += "web page: Ctrl+Z left the page" }
+    if ($folder -ne $edited) { $failures += "web page: edited = $edited, but its folder is there = $folder" }
+}
+Shot "web-page"
+Close-Folder $p
+
+# The file deleted first has the name the copy gets later.
+$twice = Join-Path $root "twice"
+New-Item -ItemType Directory -Force -Path $twice | Out-Null
+"the other" | Set-Content "$twice\a.txt"
+"my own work" | Set-Content "$twice\a - Copy.txt"
+$p = Open-Folder $twice
+Press-Key 0x24; Start-Sleep -Milliseconds 400
+Press-Key 0x2E
+if (-not (Wait-Until { -not (Test-Path "$twice\a - Copy.txt") }) -or -not (Test-Path "$twice\a.txt")) {
+    $failures += "twice: the first row was not the one to delete"
+} else {
+    Start-Sleep -Seconds 1
+    Press-Key 0x24; Start-Sleep -Milliseconds 400
+    Press-Ctrl 0x43; Start-Sleep -Milliseconds 600
+    Press-Ctrl 0x56
+    $made = Wait-Until { Test-Path "$twice\a - Copy.txt" }
+    Start-Sleep -Seconds 1
+    Press-Ctrl 0x5A
+    $gone = Wait-Until { -not (Test-Path "$twice\a - Copy.txt") }
+    Start-Sleep -Seconds 1
+    Press-Ctrl 0x5A
+    $back = Wait-Until { Test-Path "$twice\a - Copy.txt" }
+    Start-Sleep -Milliseconds 500
+    $text = if ($back) { Get-Content "$twice\a - Copy.txt" } else { "nothing" }
+    Write-Host "twice: pasted = $made, taken back = $gone, then came back: $text"
+    if (-not ($made -and $gone) -or $text -ne "my own work") { $failures += "twice: the second Ctrl+Z did not bring back the deleted file" }
+}
+Shot "twice"
+Close-Folder $p
+
 # --- Started with a zip file: what is in it is shown, also from the network ----------------
 $zip = Join-Path $root "started with.zip"
 Compress-Archive -Path (Join-Path $src $names[0]) -DestinationPath $zip -Force
@@ -525,4 +626,4 @@ net share oxidnd /delete /y | Out-Null
 
 Get-Content $stderr -ErrorAction SilentlyContinue | Where-Object { $_ -match "dnd|drop target" } | Select-Object -Last 40 | ForEach-Object { Write-Host "  app: $_" }
 if ($failures) { $failures | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host "Drag and drop OK (list, drag out, drag in, split view, keys after a stall, Ctrl+Z in the same folder, started with a zip)"
+Write-Host "Drag and drop OK (list, drag out, drag in, split view, keys after a stall, Ctrl+Z in the same folder and never for the last one, started with a zip)"

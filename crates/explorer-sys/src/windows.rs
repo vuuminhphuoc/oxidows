@@ -9,6 +9,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::SystemTime;
 
 use explorer_core::Entry;
 use windows_sys::Win32::Foundation::{FILETIME, GetLastError, GlobalFree, HWND, INVALID_HANDLE_VALUE, POINT};
@@ -370,6 +371,29 @@ pub(crate) fn file_op_owner() -> isize {
     FILE_OP_OWNER.load(Ordering::Relaxed)
 }
 
+/// `p` in the form in which Windows takes every name as it is: the ordinary one drops a dot or a space
+/// at the end, and stops at 260 characters.
+pub fn literal(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    // Only a full path: nothing in this form is worked out any more.
+    let plain = !s.contains('/') && !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    let prefix = match b {
+        [d, b':', b'\\', ..] if plain && d.is_ascii_alphabetic() => r"\\?\",
+        [b'\\', b'\\', c, ..] if plain && !matches!(c, b'?' | b'.') => r"\\?\UNC",
+        _ => return p.to_path_buf(),
+    };
+    let mut whole = OsString::from(prefix);
+    if prefix.ends_with("UNC") {
+        // `\\server\share` becomes `\\?\UNC\server\share`.
+        let wide: Vec<u16> = p.as_os_str().encode_wide().skip(1).collect();
+        whole.push(OsString::from_wide(&wide));
+    } else {
+        whole.push(p);
+    }
+    PathBuf::from(whole)
+}
+
 /// Which item on which drive `p` is (a link itself, not what it leads to).
 pub fn file_id(p: &Path) -> io::Result<(u32, u32, u32)> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -389,13 +413,15 @@ pub fn file_op(
     op: FileOp,
     sources: &[PathBuf],
     dest: Option<&Path>,
-    interactive: bool,
+    run: crate::Run,
     renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
-    if interactive && let Some(done) = crate::fast_windows::try_fast(op, sources, dest) {
+    if run.interactive
+        && let Some(done) = crate::fast_windows::try_fast(op, sources, dest)
+    {
         return done;
     }
-    shell_file_op_named(op, sources, dest, interactive, renamed)
+    shell_file_op_named(op, sources, dest, run, renamed)
 }
 
 /// Windows' own engine.
@@ -405,14 +431,14 @@ pub(crate) fn shell_file_op(
     dest: Option<&Path>,
     interactive: bool,
 ) -> io::Result<bool> {
-    shell_file_op_named(op, sources, dest, interactive, &mut Vec::new())
+    shell_file_op_named(op, sources, dest, crate::Run { interactive, only: false }, &mut Vec::new())
 }
 
 fn shell_file_op_named(
     op: FileOp,
     sources: &[PathBuf],
     dest: Option<&Path>,
-    interactive: bool,
+    run: crate::Run,
     renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
     let same_folder = dest.is_some_and(|d| sources.iter().all(|s| s.parent() == Some(d)));
@@ -427,8 +453,9 @@ fn shell_file_op_named(
         FileOp::Recycle => (FO_DELETE, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING),
         FileOp::Delete => (FO_DELETE, 0),
     };
+    let flags = if run.only { flags | FOF_NO_CONNECTED_ELEMENTS } else { flags };
     let to = dest.map(|d| [d.to_path_buf()]);
-    let (r, names) = shell_op_names(func, flags, sources, to.as_ref().map(|d| &d[..]), interactive);
+    let (r, names) = shell_op_names(func, flags, sources, to.as_ref().map(|d| &d[..]), run.interactive);
     // Windows says (the name it was to have, the name it got): here the first is the item's own. Only
     // the names count: the folder may be spelled in another way (`C:\Users\LONGNA~1`).
     if let (Some(dest), false) = (dest, names.is_empty()) {
@@ -1008,6 +1035,32 @@ pub fn recycle_bin_items() -> Vec<BinItem> {
     }
     out.sort_by_key(|i| std::cmp::Reverse(i.deleted));
     out
+}
+
+pub fn just_recycled(paths: &[PathBuf], since: SystemTime) -> Vec<Option<PathBuf>> {
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let mut found: HashMap<String, Option<(SystemTime, PathBuf)>> = paths.iter().map(|p| (lower(p), None)).collect();
+    // Some drives keep times to two seconds only.
+    let since = since - std::time::Duration::from_secs(2);
+    let bins = drives().into_iter().filter(|d| d.kind == DriveKind::Fixed).map(|d| d.root.join("$Recycle.Bin"));
+    let users = bins.filter_map(|b| std::fs::read_dir(b).ok()).flatten().flatten();
+    for f in users.filter_map(|u| std::fs::read_dir(u.path()).ok()).flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_prefix("$I") else { continue };
+        // The folder's listing has the time, so the old ones are not even opened.
+        let Some(at) = f.metadata().and_then(|m| m.modified()).ok().filter(|t| *t >= since) else { continue };
+        let Some((_, _, original)) = std::fs::read(f.path()).ok().and_then(|b| crate::parse_bin_info(&b)) else {
+            continue;
+        };
+        let data = f.path().with_file_name(format!("$R{id}"));
+        if let Some(newest) = found.get_mut(&lower(&original))
+            && newest.as_ref().is_none_or(|(t, _)| *t < at)
+            && std::fs::symlink_metadata(&data).is_ok()
+        {
+            *newest = Some((at, data));
+        }
+    }
+    paths.iter().map(|p| found.get(&lower(p)).cloned().flatten().map(|(_, data)| data)).collect()
 }
 
 pub fn empty_recycle_bin(confirm: bool) -> io::Result<()> {
