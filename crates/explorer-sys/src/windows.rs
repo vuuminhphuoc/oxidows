@@ -1,6 +1,7 @@
 //! Windows implementation: Win32 file API, shell32 for operations, user32 clipboard.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -8,6 +9,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::SystemTime;
 
 use explorer_core::Entry;
 use windows_sys::Win32::Foundation::{FILETIME, GetLastError, GlobalFree, HWND, INVALID_HANDLE_VALUE, POINT};
@@ -22,11 +24,13 @@ use windows_sys::Win32::NetworkManagement::WNet::{
     WNetOpenEnumW,
 };
 use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FIND_FIRST_EX_LARGE_FETCH, FindClose,
+    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_READ_ATTRIBUTES, FIND_FIRST_EX_LARGE_FETCH, FindClose,
     FindCloseChangeNotification, FindExInfoBasic, FindExSearchNameMatch, FindFirstChangeNotificationW,
-    FindFirstFileExW, FindNextChangeNotification, FindNextFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-    GetVolumeInformationW, NetShareEnum, SHARE_INFO_1, STYPE_SPECIAL, WIN32_FIND_DATAW,
+    FindFirstFileExW, FindNextChangeNotification, FindNextFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW, NetShareEnum, SHARE_INFO_1, STYPE_SPECIAL,
+    WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
@@ -43,11 +47,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::Shell::{
     AssocQueryStringW, DragQueryFileW, ExtractIconExW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
     FOF_NO_CONNECTED_ELEMENTS, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION,
-    FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
-    SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_ADDOVERLAYS,
-    SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath,
-    SHLoadIndirectString, ShellExecuteExW, ShellExecuteW,
+    FOF_SILENT, FOF_WANTMAPPINGHANDLE, FOF_WANTNUKEWARNING, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
+    FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+    SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHFILEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, SHFreeNameMappings,
+    SHGFI_ADDOVERLAYS, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+    SHGetKnownFolderPath, SHLoadIndirectString, SHNAMEMAPPINGW, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyIcon, GetIconInfo, HICON, HWND_MESSAGE, ICONINFO, SW_HIDE, SW_SHOWNORMAL,
@@ -367,24 +371,75 @@ pub(crate) fn file_op_owner() -> isize {
     FILE_OP_OWNER.load(Ordering::Relaxed)
 }
 
-pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, interactive: bool) -> io::Result<bool> {
-    if interactive && let Some(done) = crate::fast_windows::try_fast(op, sources, dest) {
-        return done;
+/// `p` in the form in which Windows takes every name as it is: the ordinary one drops a dot or a space
+/// at the end, and stops at 260 characters.
+pub fn literal(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    // Only a full path: nothing in this form is worked out any more.
+    let plain = !s.contains('/') && !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    let prefix = match b {
+        [d, b':', b'\\', ..] if plain && d.is_ascii_alphabetic() => r"\\?\",
+        [b'\\', b'\\', c, ..] if plain && !matches!(c, b'?' | b'.') => r"\\?\UNC",
+        _ => return p.to_path_buf(),
+    };
+    let mut whole = OsString::from(prefix);
+    if prefix.ends_with("UNC") {
+        // `\\server\share` becomes `\\?\UNC\server\share`.
+        let wide: Vec<u16> = p.as_os_str().encode_wide().skip(1).collect();
+        whole.push(OsString::from_wide(&wide));
+    } else {
+        whole.push(p);
     }
-    shell_file_op(op, sources, dest, interactive)
+    PathBuf::from(whole)
 }
 
-/// Windows' own engine.
-pub(crate) fn shell_file_op(
+/// Which item on which drive `p` is (a link itself, not what it leads to).
+pub fn file_id(p: &Path) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    let f = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(p)?;
+    let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut i) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
+}
+
+pub fn file_op(
     op: FileOp,
     sources: &[PathBuf],
     dest: Option<&Path>,
-    interactive: bool,
+    run: crate::Run,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    if run.interactive
+        && let Some(done) = crate::fast_windows::try_fast(op, sources, dest, run.only)
+    {
+        return done;
+    }
+    shell_file_op_named(op, sources, dest, run, renamed)
+}
+
+/// Windows' own engine.
+pub(crate) fn shell_file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, run: crate::Run) -> io::Result<bool> {
+    shell_file_op_named(op, sources, dest, run, &mut Vec::new())
+}
+
+fn shell_file_op_named(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    run: crate::Run,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
 ) -> io::Result<bool> {
     let same_folder = dest.is_some_and(|d| sources.iter().all(|s| s.parent() == Some(d)));
     let (func, flags) = match op {
         // Pasting into the folder the files came from makes "name - Copy", as Explorer does.
-        FileOp::Copy if same_folder => (FO_COPY, FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION),
+        FileOp::Copy if same_folder => (FO_COPY, FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE),
         FileOp::Copy => (FO_COPY, FOF_ALLOWUNDO),
         FileOp::Move if same_folder => return Ok(true),
         FileOp::Move => (FO_MOVE, FOF_ALLOWUNDO),
@@ -393,7 +448,47 @@ pub(crate) fn shell_file_op(
         FileOp::Recycle => (FO_DELETE, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING),
         FileOp::Delete => (FO_DELETE, 0),
     };
-    shell_op(func, flags, sources, dest.map(|d| [d.to_path_buf()]).as_ref().map(|d| &d[..]), interactive)
+    let flags = if run.only { flags | FOF_NO_CONNECTED_ELEMENTS } else { flags };
+    let to = dest.map(|d| [d.to_path_buf()]);
+    let (r, names) = shell_op_names(func, flags, sources, to.as_ref().map(|d| &d[..]), run.interactive);
+    // Windows says (the name it was to have, the name it got): here the first is the item's own. Only
+    // the names count: the folder may be spelled in another way (`C:\Users\LONGNA~1`).
+    if let (Some(dest), false) = (dest, names.is_empty()) {
+        let key = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let by_name: HashMap<_, &PathBuf> = sources.iter().map(|s| (key(s), s)).collect();
+        renamed.extend(names.iter().filter_map(|(old, new)| {
+            let from = by_name.get(&key(old))?;
+            Some(((*from).clone(), dest.join(new.file_name()?)))
+        }));
+    }
+    r
+}
+
+/// Reads the list of changed names `SHFileOperationW` left, and frees it.
+fn take_names(mappings: *mut c_void) -> Vec<(PathBuf, PathBuf)> {
+    /// What the handle points to; only described in words in the documentation.
+    #[repr(C)]
+    struct Mappings {
+        count: u32,
+        first: *const SHNAMEMAPPINGW,
+    }
+    if mappings.is_null() {
+        return Vec::new();
+    }
+    // The names need not end with a 0; their lengths are given.
+    let path = |p: *const u16, len: i32| {
+        let s = unsafe { std::slice::from_raw_parts(p, len.max(0) as usize) };
+        let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+        PathBuf::from(OsString::from_wide(&s[..end]))
+    };
+    let all = unsafe { &*mappings.cast::<Mappings>() };
+    let names: Vec<(PathBuf, PathBuf)> = (0..all.count as usize)
+        .map(|i| unsafe { &*all.first.add(i) })
+        .filter(|m| !m.pszOldPath.is_null() && !m.pszNewPath.is_null())
+        .map(|m| (path(m.pszOldPath, m.cchOldPath), path(m.pszNewPath, m.cchNewPath)))
+        .collect();
+    unsafe { SHFreeNameMappings(mappings) };
+    names
 }
 
 /// A permanent delete of files the user has already said yes to. Errors still show. Without the
@@ -419,16 +514,26 @@ fn shell_op(
     dest: Option<&[PathBuf]>,
     interactive: bool,
 ) -> io::Result<bool> {
+    shell_op_names(func, flags, sources, dest, interactive).0
+}
+
+/// [`shell_op`], and with `FOF_WANTMAPPINGHANDLE` the names that were changed: (old, new) full paths.
+fn shell_op_names(
+    func: u32,
+    flags: u32,
+    sources: &[PathBuf],
+    dest: Option<&[PathBuf]>,
+    interactive: bool,
+) -> (io::Result<bool>, Vec<(PathBuf, PathBuf)>) {
     if sources.is_empty() {
-        return Ok(true);
+        return (Ok(true), Vec::new());
     }
     // The engine takes only ordinary paths, and would work on the neighbour of such an item.
     let mut all = sources.iter().chain(dest.into_iter().flatten()).map(|p| p.to_string_lossy());
     if let Some(p) = all.find(|p| explorer_core::fastops::loses_its_ending(p)) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Windows can't work on {p}: a name in it ends with a dot or a space. Nothing was changed there"),
-        ));
+        let text =
+            format!("Windows can't work on {p}: a name in it ends with a dot or a space. Nothing was changed there");
+        return (Err(io::Error::new(io::ErrorKind::InvalidInput, text)), Vec::new());
     }
     com_init();
     let from = double_nul(sources);
@@ -443,11 +548,16 @@ fn shell_op(
     let quiet = if interactive { 0 } else { FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR };
     s.fFlags = (flags | quiet) as u16;
     let r = unsafe { SHFileOperationW(&mut s) };
-    if r == ERROR_CANCELLED || s.fAnyOperationsAborted != 0 {
-        return Ok(false);
-    }
-    // SHFileOperation returns its own codes, most of which are also Win32 error numbers.
-    if r == 0 { Ok(true) } else { Err(io::Error::other(format!("file operation failed (code 0x{r:X})"))) }
+    let names = take_names(s.hNameMappings);
+    let r = if r == ERROR_CANCELLED || s.fAnyOperationsAborted != 0 {
+        Ok(false)
+    } else if r == 0 {
+        Ok(true)
+    } else {
+        // SHFileOperation returns its own codes, most of which are also Win32 error numbers.
+        Err(io::Error::other(format!("file operation failed (code 0x{r:X})")))
+    };
+    (r, names)
 }
 
 /// Clipboard ownership needs a window; a message-only one is invisible and costs nothing.
@@ -920,6 +1030,32 @@ pub fn recycle_bin_items() -> Vec<BinItem> {
     }
     out.sort_by_key(|i| std::cmp::Reverse(i.deleted));
     out
+}
+
+pub fn just_recycled(paths: &[PathBuf], since: SystemTime) -> Vec<Option<PathBuf>> {
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let mut found: HashMap<String, Option<(SystemTime, PathBuf)>> = paths.iter().map(|p| (lower(p), None)).collect();
+    // Some drives keep times to two seconds only.
+    let since = since - std::time::Duration::from_secs(2);
+    let bins = drives().into_iter().filter(|d| d.kind == DriveKind::Fixed).map(|d| d.root.join("$Recycle.Bin"));
+    let users = bins.filter_map(|b| std::fs::read_dir(b).ok()).flatten().flatten();
+    for f in users.filter_map(|u| std::fs::read_dir(u.path()).ok()).flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_prefix("$I") else { continue };
+        // The folder's listing has the time, so the old ones are not even opened.
+        let Some(at) = f.metadata().and_then(|m| m.modified()).ok().filter(|t| *t >= since) else { continue };
+        let Some((_, _, original)) = std::fs::read(f.path()).ok().and_then(|b| crate::parse_bin_info(&b)) else {
+            continue;
+        };
+        let data = f.path().with_file_name(format!("$R{id}"));
+        if let Some(newest) = found.get_mut(&lower(&original))
+            && newest.as_ref().is_none_or(|(t, _)| *t < at)
+            && std::fs::symlink_metadata(&data).is_ok()
+        {
+            *newest = Some((at, data));
+        }
+    }
+    paths.iter().map(|p| found.get(&lower(p)).cloned().flatten().map(|(_, data)| data)).collect()
 }
 
 pub fn empty_recycle_bin(confirm: bool) -> io::Result<()> {

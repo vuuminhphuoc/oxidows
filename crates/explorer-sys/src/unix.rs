@@ -111,13 +111,36 @@ fn copy_rec(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else {
-        std::fs::copy(from, to).map(drop)
+        std::fs::copy(from, to)?;
+        // As Windows does.
+        std::fs::File::options().write(true).open(to)?.set_modified(from.metadata()?.modified()?)
     }
 }
 
 pub fn set_file_op_owner(_hwnd: isize) {}
 
-pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, _interactive: bool) -> io::Result<bool> {
+/// `p` as the system takes it, name by name.
+pub fn literal(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
+pub fn just_recycled(paths: &[PathBuf], _since: std::time::SystemTime) -> Vec<Option<PathBuf>> {
+    vec![None; paths.len()]
+}
+
+/// Which item on which drive `p` is (a link itself, not what it leads to).
+pub fn file_id(p: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).map(|m| (m.dev(), m.ino()))
+}
+
+pub fn file_op(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    _run: crate::Run,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
     for s in sources {
         let target = || -> io::Result<PathBuf> {
             let d = dest.ok_or_else(|| io::Error::other("no destination"))?;
@@ -125,7 +148,14 @@ pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>, _interactiv
         };
         match op {
             FileOp::Copy => {
-                let t = target()?;
+                let mut t = target()?;
+                if t == *s {
+                    let name = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
+                    let (stem, ext) =
+                        (name(s.file_stem()), s.extension().map_or(String::new(), |e| format!(".{}", name(Some(e)))));
+                    t.set_file_name(format!("{stem} - Copy{ext}"));
+                    renamed.push((s.clone(), t.clone()));
+                }
                 if t.exists() {
                     return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} exists", t.display())));
                 }

@@ -40,10 +40,12 @@ pub use name_order::{use_windows_name_order, windows_name_cmp};
 #[cfg(not(windows))]
 pub fn use_windows_name_order() {}
 
+mod copy_mark;
 #[cfg(windows)]
 #[doc(hidden)]
 pub mod fast_windows;
 pub mod fastops;
+pub use copy_mark::{CopyMark, nothing_only_in, written_since};
 mod walk;
 pub use walk::walk_parallel;
 #[cfg(windows)]
@@ -390,6 +392,35 @@ pub fn shell_list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Ent
         let _ = (path, cancel, sink);
         Err(io::Error::new(io::ErrorKind::Unsupported, "the shell namespace needs Windows"))
     }
+}
+
+/// Whether all that is in `copy` is still in the shell item `source` (on a phone) too, by name and size.
+/// `false` whenever that is not certain.
+pub fn shell_still_has(copy: &Path, source: &Path) -> bool {
+    use std::rc::Rc;
+    let list = |p: &Path| {
+        let mut all = Vec::new();
+        shell_list(p, &AtomicBool::new(false), &mut |some| all.extend(some)).map(|()| Rc::new(all))
+    };
+    let Some(Ok(around)) = explorer_core::parent_path(source).map(|p| list(&p)) else { return false };
+    let mut to_see: Vec<(PathBuf, PathBuf, Rc<Vec<Entry>>)> = vec![(copy.to_path_buf(), source.to_path_buf(), around)];
+    while let Some((copy, source, around)) = to_see.pop() {
+        let Ok(c) = std::fs::symlink_metadata(imp::literal(&copy)) else { return false };
+        let Some(s) = around.iter().find(|e| Path::new(&e.name) == source) else { return false };
+        if c.is_dir() != s.is_dir || !c.is_dir() && c.len() != s.size {
+            return false;
+        }
+        if c.is_dir() {
+            let (Ok(children), Ok(theirs)) = (std::fs::read_dir(imp::literal(&copy)), list(&source)) else {
+                return false;
+            };
+            for e in children {
+                let Ok(e) = e else { return false };
+                to_see.push((copy.join(e.file_name()), source.join(e.file_name()), Rc::clone(&theirs)));
+            }
+        }
+    }
+    true
 }
 
 /// Runs a shell item's default verb (opens an applet, a file on a phone…).
@@ -750,14 +781,58 @@ pub fn set_fast_file_ops(on: bool) {
 /// Windows' engine or, for many files where nothing needs asking, the quick way. Windows shows its
 /// own progress and "replace or skip" dialogs. Returns `Ok(false)` when the user cancelled part of
 /// it.
-pub fn file_op(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
-    imp::file_op(op, sources, dest, true)
+///
+/// Copies into the folder the files are in get another name ("a - Copy.txt"): `renamed` gets (the
+/// item, its copy) for each of them, also when it was cancelled part-way.
+pub fn file_op(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, Run { interactive: true, only: false }, renamed)
+}
+
+/// [`file_op`] with exactly these items. That one also takes what Windows thinks belongs to them: the
+/// folder "page_files" goes along with "page.htm", and the other way round.
+pub fn file_op_only(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, Run { interactive: true, only: true }, renamed)
+}
+
+/// [`file_op_only`] without UI, for tests.
+#[doc(hidden)]
+pub fn file_op_only_silent(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, Run { interactive: false, only: true }, &mut Vec::new())
+}
+
+/// How a file operation is to run.
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    /// With Windows' progress and questions.
+    pub interactive: bool,
+    /// Nothing that Windows thinks belongs to the items.
+    pub only: bool,
 }
 
 /// Like [`file_op`] but never shows UI: no progress, no confirmation, existing targets are
 /// overwritten. For tests and scripted use.
 pub fn file_op_silent(op: FileOp, sources: &[PathBuf], dest: Option<&Path>) -> io::Result<bool> {
-    imp::file_op(op, sources, dest, false)
+    file_op_silent_named(op, sources, dest, &mut Vec::new())
+}
+
+/// [`file_op_silent`] with the new names, as in [`file_op`].
+pub fn file_op_silent_named(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest: Option<&Path>,
+    renamed: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<bool> {
+    imp::file_op(op, sources, dest, Run { interactive: false, only: false }, renamed)
 }
 
 /// Blocks until `dir`'s contents change (a file or folder added, removed, renamed, resized or
@@ -995,6 +1070,12 @@ pub struct BinItem {
 /// Everything in the current user's Recycle Bin on every fixed drive, newest first.
 pub fn recycle_bin_items() -> Vec<BinItem> {
     imp::recycle_bin_items()
+}
+
+/// The bin's own file (`BinItem::data`) of each of `paths`, just deleted in an operation that began at
+/// `since`. An older item that was deleted from the same place is another one.
+pub fn just_recycled(paths: &[PathBuf], since: std::time::SystemTime) -> Vec<Option<PathBuf>> {
+    imp::just_recycled(paths, since)
 }
 
 /// Puts an item back where it was deleted from (fails if something is there now).

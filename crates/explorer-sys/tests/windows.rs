@@ -184,8 +184,32 @@ fn copy_move_recycle_delete() {
     assert_eq!(fs::read(dst.join("inner").join("two.txt")).unwrap(), b"22");
 
     // Copy into the same folder makes "one - Copy.txt" rather than failing.
-    assert!(file_op_silent(FileOp::Copy, &[dst.join("one.txt")], Some(&dst)).unwrap());
-    assert_eq!(names(&dst).len(), 3, "{:?}", names(&dst));
+    // And Windows' own engine tells the names, which Ctrl+Z needs: in its own language, and never one
+    // that was there.
+    fs::write(dst.join("two.txt"), b"2").unwrap();
+    let both = [dst.join("one.txt"), dst.join("two.txt"), dst.join("inner")];
+    let mut all = names(&dst);
+    for round in 1..=2 {
+        let mut renamed = Vec::new();
+        assert!(explorer_sys::file_op_silent_named(FileOp::Copy, &both, Some(&dst), &mut renamed).unwrap());
+        println!("copied into their own folder: {renamed:?}");
+        assert_eq!(renamed.iter().map(|(from, _)| from.clone()).collect::<Vec<_>>(), both);
+        for (from, to) in &renamed {
+            let name = to.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(to.parent() == Some(&dst) && to.exists() && !all.contains(&name), "{to:?}");
+            all.push(name);
+            let mark = explorer_sys::CopyMark::of(to, Some(from)).unwrap();
+            assert!(mark.still_fits(to) && !mark.still_fits(from), "{to:?}");
+        }
+        all.sort();
+        assert_eq!((names(&dst), all.len()), (all.clone(), 3 + 3 * round));
+    }
+    // An ordinary copy gives no names.
+    let mut renamed = Vec::new();
+    let other = d.join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(explorer_sys::file_op_silent_named(FileOp::Copy, &both, Some(&other), &mut renamed).unwrap());
+    assert_eq!(renamed, []);
 
     let moved = d.join("moved");
     fs::create_dir(&moved).unwrap();
@@ -392,6 +416,77 @@ fn recycle_bin_list_and_restore() {
     let it = items.iter().find(|i| i.original == f).unwrap();
     explorer_sys::purge(it).unwrap();
     assert!(!explorer_sys::recycle_bin_items().iter().any(|i| i.original == f));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// `%TEMP%` on the runner is an 8.3 path (RUNNER~1); the bin records the long one.
+fn long_scratch(name: &str) -> PathBuf {
+    let long = fs::canonicalize(scratch(name)).unwrap();
+    PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
+/// Ctrl+Z after a delete must bring back that very item, whatever was deleted from there later.
+#[test]
+fn a_deleted_item_is_told_from_a_later_one_of_the_same_name() {
+    let _g = guard("a_deleted_item_is_told_from_a_later_one_of_the_same_name");
+    let d = long_scratch("same-name");
+    let f = d.join(format!("twice-{}.txt", std::process::id()));
+    let w = watchdog("two deletes of one name", 90);
+    let delete = |text: &str| {
+        fs::write(&f, text).unwrap();
+        let since = std::time::SystemTime::now();
+        assert!(
+            explorer_sys::file_op_only_silent(FileOp::Recycle, std::slice::from_ref(&f), None).unwrap() && !f.exists()
+        );
+        explorer_sys::just_recycled(&[f.clone(), d.join("never there.txt")], since)
+    };
+    let (mine, later) = (delete("mine"), delete("the throwaway copy"));
+    assert!(mine[0].is_some() && later[0].is_some() && mine[0] != later[0], "{mine:?} {later:?}");
+    assert!(mine[1].is_none() && later[1].is_none());
+    let of = |data: &Option<PathBuf>| {
+        explorer_sys::recycle_bin_items().into_iter().find(|i| Some(&i.data) == data.as_ref()).unwrap()
+    };
+    explorer_sys::restore(&of(&mine[0])).unwrap();
+    assert_eq!(fs::read_to_string(&f).unwrap(), "mine");
+    explorer_sys::purge(&of(&later[0])).unwrap();
+    w.store(true, Ordering::Relaxed);
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// Windows takes the folder of a saved web page along with the page, and the page with the folder.
+#[test]
+fn only_what_is_asked_for_goes_to_the_bin() {
+    let _g = guard("only_what_is_asked_for_goes_to_the_bin");
+    let d = long_scratch("web-page");
+    let w = watchdog("a web page to the bin", 90);
+    let page = |n: &str| (d.join(format!("{n}.htm")), d.join(format!("{n}_files")));
+    for n in ["one", "two", "three"] {
+        let (htm, files) = page(n);
+        fs::write(&htm, "<html></html>").unwrap();
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join("mine.txt"), "my work").unwrap();
+    }
+    let ((one, one_files), (two, two_files), (three, three_files)) = (page("one"), page("two"), page("three"));
+    let since = std::time::SystemTime::now();
+    // What this is about: if Windows ever stops doing so, the rest proves nothing.
+    assert!(file_op_silent(FileOp::Recycle, std::slice::from_ref(&one), None).unwrap());
+    assert!(!one.exists() && !one_files.exists(), "Windows left the folder");
+    assert!(explorer_sys::file_op_only_silent(FileOp::Recycle, std::slice::from_ref(&two), None).unwrap());
+    assert!(!two.exists() && two_files.join("mine.txt").exists());
+    assert!(explorer_sys::file_op_only_silent(FileOp::Recycle, std::slice::from_ref(&three_files), None).unwrap());
+    assert!(three.exists() && !three_files.exists());
+    // Back from a move: what was at the destination before stays there.
+    let (four, four_files) = page("four");
+    let away = d.join("away");
+    fs::create_dir_all(away.join("four_files")).unwrap();
+    fs::write(away.join("four.htm"), "<html></html>").unwrap();
+    assert!(explorer_sys::file_op_only_silent(FileOp::Move, &[away.join("four.htm")], Some(&d)).unwrap());
+    assert!(four.exists() && !four_files.exists() && away.join("four_files").exists());
+    let binned = explorer_sys::just_recycled(&[one, one_files, two, three_files], since);
+    for i in explorer_sys::recycle_bin_items().iter().filter(|i| binned.contains(&Some(i.data.clone()))) {
+        explorer_sys::purge(i).unwrap();
+    }
+    w.store(true, Ordering::Relaxed);
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -677,6 +772,12 @@ fn a_zip_file_is_browsed_and_copied_out_of() {
     fs::write(src.join("read me.txt"), "hello").unwrap();
     fs::write(src.join("Ảnh cưới").join("một.txt"), "một hai ba").unwrap();
     fs::write(src.join("Ảnh cưới").join("deep").join("x.bin"), [7u8; 5000]).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for f in
+        [src.join("read me.txt"), src.join("Ảnh cưới").join("một.txt"), src.join("Ảnh cưới").join("deep").join("x.bin")]
+    {
+        fs::File::options().write(true).open(f).unwrap().set_modified(old).unwrap();
+    }
     let zip = d.join("a b.zip");
     let script = format!("Compress-Archive -Path '{}\\*' -DestinationPath '{}'", src.display(), zip.display());
     let st = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().unwrap();
@@ -723,13 +824,26 @@ fn a_zip_file_is_browsed_and_copied_out_of() {
     fs::create_dir(&out).unwrap();
     let items = [PathBuf::from(&file.name), PathBuf::from(&folder.name)];
     let mut made = Vec::new();
+    let since = std::time::SystemTime::now();
     assert!(explorer_sys::shell_copy(0, &items, &out, &mut made).unwrap());
+    // Each file has the time it has in the zip file, so one that was written since can be told.
+    assert!(!explorer_sys::written_since(&out, since).unwrap());
     assert_eq!(fs::read_to_string(out.join("read me.txt")).unwrap(), "hello");
     assert_eq!(fs::read_to_string(out.join("Ảnh cưới").join("một.txt")).unwrap(), "một hai ba");
     assert_eq!(fs::read(out.join("Ảnh cưới").join("deep").join("x.bin")).unwrap(), [7u8; 5000]);
     // For Ctrl+Z: each item with its copy. A second time nothing is new, so nothing is listed.
     let copies = [out.join("read me.txt"), out.join("Ảnh cưới")];
-    assert_eq!(made, items.iter().cloned().zip(copies).collect::<Vec<_>>());
+    assert_eq!(made, items.iter().cloned().zip(copies.clone()).collect::<Vec<_>>());
+    // Asked of a phone; a zip file answers the same way.
+    let has = |i: usize, from: &Path| explorer_sys::shell_still_has(&copies[i], from);
+    assert!(has(0, &items[0]) && has(1, &items[1]));
+    assert!(!has(0, &items[1]) && !has(0, &items[0].with_file_name("gone.txt")));
+    fs::write(copies[1].join("deep").join("mine.txt"), "my own work").unwrap();
+    assert!(!has(1, &items[1]));
+    fs::remove_file(copies[1].join("deep").join("mine.txt")).unwrap();
+    assert!(has(1, &items[1]));
+    fs::write(copies[1].join("deep").join("x.bin"), [7u8; 5001]).unwrap();
+    assert!(!has(1, &items[1]));
 
     // Items of different folders at once, as in search results: the right ones arrive.
     let two = d.join("two");

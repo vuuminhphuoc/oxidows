@@ -1132,7 +1132,7 @@ impl App {
         } else {
             format!("{what} {} items", sources.len())
         };
-        self.run_op_as(op, sources, dest, desc, |after| after);
+        self.run_recorded_op(op, sources, dest, desc);
     }
 
     fn drain(&mut self) {
@@ -2227,7 +2227,8 @@ impl App {
             .expect("spawn shell-op thread");
     }
 
-    /// A shell copy that fills in (item, the copy made), for Ctrl+Z; `with` as in `run_op_as`.
+    /// A shell copy that fills in (item, the copy made), for Ctrl+Z; `with` turns what it means
+    /// for Ctrl+Z into what it means here.
     fn run_shell_copy(
         &mut self,
         desc: String,
@@ -2236,8 +2237,12 @@ impl App {
     ) {
         self.run_shell_op(desc, move |hwnd| {
             let mut made = Vec::new();
+            let since = std::time::SystemTime::now();
             let r = f(hwnd, &mut made);
-            let after = undo::After::of((!made.is_empty()).then_some(undo::Undoable::Copied(made)));
+            let copied = |c| undo::Copied::new(c, since);
+            let after = undo::After::of(
+                (!made.is_empty()).then(|| undo::Undoable::Copied(made.into_iter().map(copied).collect())),
+            );
             (r, with(after))
         });
     }
@@ -2307,7 +2312,10 @@ impl App {
                 return;
             }
             let desc = format!("Deleted {} item(s)", paths.len());
-            return self.run_shell_op(desc, move |hwnd| (explorer_sys::shell_delete(hwnd, &paths), undo::After::Keep));
+            return self.run_shell_op(desc, move |hwnd| {
+                // Gone for good from there: a copy of it made before may be the last one now.
+                (explorer_sys::shell_delete(hwnd, &paths), undo::After::Lost)
+            });
         }
         self.run_op(if permanently { FileOp::Delete } else { FileOp::Recycle }, paths, None);
     }
@@ -3723,9 +3731,16 @@ fn archive_place(p: &Path, archives_as_folders: bool) -> Option<PathBuf> {
 /// Where the path on the command line leads, and what to select there. An archive opens as if its
 /// path were typed; one that can't be shown like a folder is selected in the folder it is in.
 fn start_place(p: PathBuf, archives_as_folders: bool) -> Option<(PathBuf, Option<String>)> {
-    if p.is_dir() || classify(&p) != Place::Local {
+    let place = classify(&p);
+    if p.is_dir() || !matches!(place, Place::Local | Place::Unc { .. }) {
         return Some((p, None));
     }
+    // A folder of another computer may just need a sign-in first: the window says so.
+    let other = matches!(place, Place::Unc { .. }).then(|| (p.clone(), None));
+    archive_start(p, archives_as_folders).or(other)
+}
+
+fn archive_start(p: PathBuf, archives_as_folders: bool) -> Option<(PathBuf, Option<String>)> {
     let p = std::path::absolute(p).ok()?;
     if let Some(place) = archive_place(&p, archives_as_folders) {
         return Some((place, None));
@@ -3820,6 +3835,14 @@ mod tests {
         assert_eq!(start("a b.zip"), Some((dir.clone(), Some("a b.zip".into()))));
         // Anything else opens the start page, as before.
         assert_eq!((start("note.txt"), start("gone.zip")), (None, None));
+        // A share that can't be read, or whose computer is off, is still gone to.
+        #[cfg(windows)]
+        for unc in
+            [r"\\localhost\no-such-share", r"\\localhost\no-such-share\folder", r"\\localhost\no-such-share\a.zip"]
+        {
+            let unc = std::path::PathBuf::from(unc);
+            assert_eq!(start_place(unc.clone(), true), Some((unc, None)));
+        }
         let home = std::path::PathBuf::from(explorer_core::HOME);
         assert_eq!(start_place(home.clone(), true), Some((home, None)));
         std::fs::remove_dir_all(&dir).unwrap();

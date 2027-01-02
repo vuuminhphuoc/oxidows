@@ -441,6 +441,25 @@ fn a_folder_in_use_is_not_recycled() {
     assert_eq!(records(), 0);
 }
 
+/// What the quick way can't take goes to Windows, which would take the page along with its folder.
+#[test]
+fn what_is_left_for_the_bin_goes_alone() {
+    let t = Temp::new("binalone");
+    let first = t.put(r"src\first.txt", "1");
+    assert!(file_op_silent(FileOp::Recycle, &[first], None).unwrap());
+    let page = t.put(r"src\page.htm", "<html></html>");
+    let inside = t.put(r"src\page_files\style.css", "x");
+    let folder = t.at(r"src\page_files");
+    let held = fs::File::options().read(true).share_mode(1).open(&inside).unwrap();
+    let r = run_to_the_end(FileOp::Recycle, std::slice::from_ref(&folder), None, &RULES, || {
+        // Still there: this does go to Windows.
+        assert!(inside.exists());
+        drop(held);
+    });
+    assert!(r.unwrap().unwrap() && !folder.exists());
+    assert!(page.exists(), "the page went along");
+}
+
 #[test]
 fn windows_progress_window_opens_and_answers() {
     let t = Temp::new("window");
