@@ -397,12 +397,13 @@ pub fn shell_list(path: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Ent
 /// Whether all that is in `copy` is still in the shell item `source` (on a phone) too, by name and size.
 /// `false` whenever that is not certain.
 pub fn shell_still_has(copy: &Path, source: &Path) -> bool {
+    use std::rc::Rc;
     let list = |p: &Path| {
         let mut all = Vec::new();
-        shell_list(p, &AtomicBool::new(false), &mut |some| all.extend(some)).map(|()| all)
+        shell_list(p, &AtomicBool::new(false), &mut |some| all.extend(some)).map(|()| Rc::new(all))
     };
     let Some(Ok(around)) = explorer_core::parent_path(source).map(|p| list(&p)) else { return false };
-    let mut to_see: Vec<(PathBuf, PathBuf, Vec<Entry>)> = vec![(copy.to_path_buf(), source.to_path_buf(), around)];
+    let mut to_see: Vec<(PathBuf, PathBuf, Rc<Vec<Entry>>)> = vec![(copy.to_path_buf(), source.to_path_buf(), around)];
     while let Some((copy, source, around)) = to_see.pop() {
         let Ok(c) = std::fs::symlink_metadata(imp::literal(&copy)) else { return false };
         let Some(s) = around.iter().find(|e| Path::new(&e.name) == source) else { return false };
@@ -415,7 +416,7 @@ pub fn shell_still_has(copy: &Path, source: &Path) -> bool {
             };
             for e in children {
                 let Ok(e) = e else { return false };
-                to_see.push((copy.join(e.file_name()), source.join(e.file_name()), theirs.clone()));
+                to_see.push((copy.join(e.file_name()), source.join(e.file_name()), Rc::clone(&theirs)));
             }
         }
     }

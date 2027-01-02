@@ -1,7 +1,7 @@
 //! Undo / Redo (Ctrl+Z / Ctrl+Y) for what this window did: rename, new folder, move, copy and
 //! delete to the Recycle Bin. Permanent deletes can't be undone, as in Explorer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -184,26 +184,42 @@ fn lower(p: &Path) -> String {
 /// Takes out of `steps` what became of `gone`, deleted for good: another item may get the same path,
 /// and is nothing those steps could take back.
 fn forget(steps: &mut Vec<Undoable>, gone: &[PathBuf]) {
-    let mut gone: Vec<PathBuf> = gone.iter().map(|p| lower(p).into()).collect();
-    // From the last step back, `gone` is where those items were at that time.
+    let mut gone: BTreeSet<PathBuf> = gone.iter().map(|p| lower(p).into()).collect();
+    if gone.is_empty() {
+        return;
+    }
+    // In the bin when the folder they were in went.
+    let mut safe = BTreeSet::new();
+    // In the order of paths, what is in a folder comes right after it.
+    let take = |set: &mut BTreeSet<PathBuf>, top: &Path| {
+        let all: Vec<PathBuf> = set.range(top.to_path_buf()..).take_while(|p| p.starts_with(top)).cloned().collect();
+        for p in &all {
+            set.remove(p);
+        }
+        all
+    };
+    let covers = |set: &BTreeSet<PathBuf>, p: &Path| p.ancestors().any(|a| set.contains(a));
+    // From the last step back, `gone` and `safe` are where those items were at that time.
     for step in steps.iter_mut().rev() {
         // Whether `to` is one of them or in one. `from` is where it was before; `None`: it was nowhere.
         let mut went = |from: Option<&Path>, to: &Path| {
-            let (from, to) = (from.map(|p| PathBuf::from(lower(p))), PathBuf::from(lower(to)));
-            let lost = gone.iter().any(|g| to.starts_with(g));
-            let Some(from) = from else {
-                gone.retain(|g| !g.starts_with(&to));
-                return lost;
-            };
-            // What is at `from` now came there later.
-            gone.retain(|g| g.starts_with(&to) || !g.starts_with(&from));
-            for g in &mut gone {
-                if let Ok(rest) = g.strip_prefix(&to) {
-                    *g = if rest.as_os_str().is_empty() { from.clone() } else { from.join(rest) };
+            let to = PathBuf::from(lower(to));
+            let lost = covers(&gone, &to) && !covers(&safe, &to);
+            let (now_gone, now_safe) = (take(&mut gone, &to), take(&mut safe, &to));
+            if let Some(from) = from.map(|p| PathBuf::from(lower(p))) {
+                // What is at `from` now came there later.
+                take(&mut gone, &from);
+                take(&mut safe, &from);
+                let before = |p: PathBuf| match p.strip_prefix(&to) {
+                    Ok(rest) if !rest.as_os_str().is_empty() => from.join(rest),
+                    _ => from.clone(),
+                };
+                gone.extend(now_gone.into_iter().map(before));
+                if lost {
+                    gone.insert(from);
+                } else {
+                    safe.extend(now_safe.into_iter().map(before));
                 }
-            }
-            if lost && !gone.contains(&from) {
-                gone.push(from);
             }
             lost
         };
@@ -226,7 +242,14 @@ fn forget(steps: &mut Vec<Undoable>, gone: &[PathBuf]) {
             }
             Undoable::Copied(v) => v.retain(|c| !went(None, &c.to)),
             // That was an item before this one.
-            Undoable::Recycled(v) => gone.retain(|g| !v.iter().any(|r| *g == Path::new(&lower(&r.from)))),
+            Undoable::Recycled(v) => {
+                for r in v {
+                    let from = PathBuf::from(lower(&r.from));
+                    if !gone.remove(&from) && r.bin.is_some() && covers(&gone, &from) {
+                        safe.insert(from);
+                    }
+                }
+            }
         }
     }
     steps.retain(|s| match s {
@@ -291,6 +314,8 @@ impl App {
     pub fn after_op(&mut self, a: After) {
         match a {
             After::Keep => {}
+            // Answered with No.
+            After::Deleted(gone) if gone.is_empty() => {}
             After::Deleted(gone) => {
                 forget(&mut self.undo_stack, &gone);
                 self.redo_stack.clear();
@@ -778,6 +803,16 @@ mod tests {
         // The item in the bin is another one than the one deleted later.
         let steps = [rename("/a", "/b"), binned("/b"), Undoable::NewFolder(p("/b"))];
         assert_eq!(after(&steps, "/b"), steps[..2]);
+        // In the bin before its folder went: it can come back, and then go back where it was.
+        let moved = |n: &str| Undoable::Moved(vec![(p("/d").join(n), p("/f").join(n))]);
+        let steps = [rename("/old", "/new"), moved("x"), moved("y"), binned("/f/x")];
+        assert_eq!(after(&steps, "/f"), [&steps[..2], &steps[3..]].concat());
+        // Thousands at once take no time.
+        let many = |f: &str| (0..20_000).map(|i| p(&format!("{f}/{i}.jpg"))).collect::<Vec<_>>();
+        let mut steps = vec![Undoable::Moved(many("/camera").into_iter().zip(many("/photos")).collect())];
+        let start = std::time::Instant::now();
+        forget(&mut steps, &many("/photos"));
+        assert!(steps.is_empty() && start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]
