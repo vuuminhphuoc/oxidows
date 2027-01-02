@@ -451,7 +451,6 @@ fn take_names(mappings: *mut c_void) -> Vec<(PathBuf, PathBuf)> {
         first: *const SHNAMEMAPPINGW,
     }
     if mappings.is_null() {
-        eprintln!("TEMP no mappings");
         return Vec::new();
     }
     // The names need not end with a 0; their lengths are given.
@@ -466,7 +465,6 @@ fn take_names(mappings: *mut c_void) -> Vec<(PathBuf, PathBuf)> {
         .filter(|m| !m.pszOldPath.is_null() && !m.pszNewPath.is_null())
         .map(|m| (path(m.pszOldPath, m.cchOldPath), path(m.pszNewPath, m.cchNewPath)))
         .collect();
-    eprintln!("TEMP mappings {} {names:?}", all.count);
     unsafe { SHFreeNameMappings(mappings) };
     names
 }
